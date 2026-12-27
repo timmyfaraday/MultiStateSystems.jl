@@ -17,6 +17,7 @@ module MultiStateSystems
 import Base: maximum, minimum
 
 import Graphs
+import JSON
 import LinearAlgebra
 import Multigraphs
 import QuadGK
@@ -68,6 +69,7 @@ include("mss/ugo.jl")
 include("mss/ind.jl")
 
 include("io/dcide.jl")
+include("io/assessment.jl")
 
 # export
 export  BASE_DIR
@@ -84,6 +86,7 @@ export  STD, solvedSTD,
 export  SteadyStateProcess, MarkovProcess, SemiMarkovProcess,
         state_conv
 export  EENS, GRA, GRO
+export  dcide_availability
 export  solve! 
 
 end
