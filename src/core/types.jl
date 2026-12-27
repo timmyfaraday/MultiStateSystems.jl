@@ -1,40 +1,39 @@
 ################################################################################
-# Copyright, 2020, Tom Van Acker                                               #
-################################################################################
 # MultiStateSystems.jl                                                         #
-# A Julia package to solve multi-state system models.                          #
-# See http://github.com/timmyfaraday/MultiStateSystems.jl                      #
+# A Julia package to solve multi-state system models, often found in           #
+# reliability engineering.                                                     #
+# See https://github.com/timmyfaraday/MultiStateSystems.jl                     #
+################################################################################
+# Authors: Tom Van Acker                                                       #
+################################################################################
+# Changelog:                                                                   #
+# v0.3.0 - init                                                                #
+# v0.4.0 - concrete aliases, abstract structure function                       #
 ################################################################################
 
-# abstract types
-## info
+# abstract types ###############################################################
 abstract type AbstractInfo end
 
-## dst
-abstract type AbstractDistribution{X,Y,Z} end
+abstract type AbstractDistribution end
 
-## ugf
 abstract type AbstractUGF end
 
-## ntw
+abstract type AbstractStructureFunction end
+
 abstract type AbstractNetwork{T} <: Graphs.AbstractGraph{T} end
 
-## std
 abstract type AbstractSTD{T} <: Graphs.AbstractGraph{T} end
 
-## stp
 abstract type AbstractStochasticProcess end
 abstract type AbstractMarkovProcess <: AbstractStochasticProcess end
 abstract type AbstractSemiMarkovProcess <: AbstractStochasticProcess end
 
-# union types
-UIE = Union{Int,Graphs.AbstractEdge}
-Single = Union{Bool,Number,String,Symbol,AbstractSTD,Tuple,AbstractDistribution,AbstractUGF}
+# type aliases #################################################################
+const UIE = Union{Int,Graphs.AbstractEdge}
 
-# dict types
-LibDict = Dict{UIE,Vector{Int}}
-PropDict = Dict{Symbol,Any}
+const LibDict = Dict{UIE,Vector{Int}}
+const PropDict = Dict{Symbol,Any}
 
-# broadcastable
+# broadcasting #################################################################
 Broadcast.broadcastable(dst::AbstractDistribution) = Ref(dst)
 Broadcast.broadcastable(std::AbstractSTD) = Ref(std)

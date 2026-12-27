@@ -4,248 +4,301 @@
 # reliability engineering.                                                     #
 # See https://github.com/timmyfaraday/MultiStateSystems.jl                     #
 ################################################################################
-# Authors: Tom Van Acker, Glenn Emmers                                         #
+# Authors: Tom Van Acker                                                       #
 ################################################################################
 # Changelog:                                                                   #
 # v0.3.0 - init                                                                #
+# v0.4.0 - time stepping which preserves the total probability                 #
 ################################################################################
 
 # types ########################################################################
-## abstract types
 """
-    SemiMarkovProcess <: AbstractSemiMarkovProcess
+    SemiMarkovProcess()
 
-A semi-Markov stochastic process type for solving state-transition diagrams
-with general (non-exponential) transition time distributions. Unlike Markov 
-processes, semi-Markov processes have memory - the probability of leaving a 
-state depends on the time already spent in that state.
+A continuous-time semi-Markov process: the transitions of a state-transition
+diagram depend on the time already spent in a state. Each transition has a
+distribution `distr` of the sojourn time, i.e., an [`Exponential`](@ref),
+[`Weibull`](@ref), [`Normal`](@ref) or [`LogNormal`](@ref) distribution, with a
+weight: the probability that this is the transition taken. The states need an
+initial probability `init`.
 
-Use this process type when transitions follow distributions other than 
-exponential (e.g., Weibull, LogNormal) or when the memoryless property 
-does not hold.
+The weights of all transitions out of a state add up to one. If they add up to
+less, there is a probability that the state is never left. A weight can be a
+function of the time at which the state is entered.
 
 # Example
 ```julia-repl
 julia> std = STD()
-julia> add_states!(std, power = [0u"MW", 100u"MW"], init = [0.0, 1.0])
-julia> add_transitions!(std, distr = [Weibull(1000u"hr", 2.0), 
-                                     LogNormal(log(100u"hr"), 0.5)], 
-                            states = [(2,1), (1,2)])
-julia> solve!(std, SemiMarkovProcess(), tsim=8760u"hr")
+julia> add_states!(std, power = [100.0u"MW", 0.0u"MW"],
+                        init  = [1.0, 0.0])
+julia> add_transitions!(std, states = [(1,2), (2,1)],
+                             distr  = [Weibull(10.0u"yr", 2.0),
+                                       LogNormal(log(10.0)u"d", 0.3)])
+julia> solve!(std, SemiMarkovProcess(), tsim = 20.0u"yr", dt = 1.0u"d")
 ```
 """
-mutable struct SemiMarkovProcess <: AbstractSemiMarkovProcess end
-
-# constants ####################################################################
-## properties
-const semi_markov_process_props = [:renewal, :dynamic]
+struct SemiMarkovProcess <: AbstractSemiMarkovProcess end
 
 # functions ####################################################################
-## stochastic process
-""
-function get_A(std::AbstractSTD, t::StepRangeLen, tol::Real)
-    # A indicates that state j can be reached if the process was initially in 
-    # state i and remains there until time t. The unit of A is [unit(1/t)]
-    dt = step(t)
-    Ns = ns(std)
-    Nt = length(t)
-
-    A = zeros(typeof(1/dt), Ns*Nt)
-
-    for tr in transitions(std)
-        dst     = get_prop(std, tr, :distr)
-        fr, to  = Graphs.src(tr), Graphs.dst(tr)
-        init    = get_prop(std, fr, :init)
-
-        init > 0.0 ? _fill_A!(to, init, Ns, tol, dst, t, A) : ~ ;
-    end
-
-    return A
-end
-""
-function _fill_A!(to::Int, init::Real, Ns::Int, tol::Real, 
-                  dst::AbstractDistribution, t::StepRangeLen, A::Vector)
-    dt      = step(t)
-    lb, ub  = quantile(dst, tol) - dt, cquantile(dst, tol) + dt
-    
-    for (ni,nt) in enumerate(t) if lb <= nt <= ub
-        id = Ns * (ni-1) + to
-
-        A[id] += init * pdf(dst, nt, zero(dt))
-        isnan(A[id]) ? A[id] = zero(1/dt) : ~ ;
-    end end
-end
-""
-function get_U(std::AbstractSTD, t::StepRangeLen, tol::Real)
-    # U indicates that state j can be reached if the process enters state i at 
-    # sojourn time φ and remains there until calendar time t. The unit of U is [-]
-    Ns = ns(std)
-    Nt = length(t)
-
-    I, J, V = Int[1:Ns*Nt;], Int[1:Ns*Nt;], ones(Float64,Ns*Nt)
-  
-    for tr in transitions(std)
-        dst     = get_prop(std, tr, :distr)
-        fr, to  = Graphs.src(tr), Graphs.dst(tr)
-
-        _fill_U!(fr, to, Ns, tol, dst, t, I, J, V)
-    end
-
-    return _SA.sparse(I, J, V)
-end
-""
-function _fill_U!(fr::Int, to::Int, Ns::Int, tol::Real, dst::AbstractDistribution,
-                  t::StepRangeLen, I::Vector, J::Vector, V::Vector)
-    dt      = step(t)
-    lb, ub  = quantile(dst, tol) - dt, cquantile(dst, tol) + dt
-
-    for (ni,nt) in enumerate(t)
-        φ = nt:-dt:t[1]
-        τ = reverse(φ)
-
-        for (nj,nφ) in enumerate(φ) if lb <= nφ <= ub
-            push!(I, Ns * (ni-1) + to)
-            push!(J, Ns * (nj-1) + fr)
-            push!(V, -dt * weights(ni,nj) * (pdf(dst, nφ, τ[nj]) |> unit(1/dt)))
-            isnan(V[end]) ? V[end] = 0.0 : ~ ;
-        end end
-    end
-end
-""
-function set_p!(std::AbstractSTD, t::StepRangeLen, H::Vector, tol::Real)
-    # p indicates the probability of being in a state i at calendar time t. The 
-    # unit of p is [-].
-    Ns = ns(std)
-    Nt = length(t)
-
-    for st in states(std)
-        h       = map(x -> H[Ns * (x-1) + st], 1:Nt)
-        init    = get_prop(std, st, :init)
-        DST     = [get_prop(std, Graphs.Edge(st,nx), :distr)
-                        for nx in Graphs.outneighbors(std.graph, st)]
-
-        _set_p!(std, st, init, tol, DST, t, h)
-    end
-end
-""
-function _set_p!(std::AbstractSTD, st::Int, init::Real, tol::Real, DST::Vector, 
-                 t::StepRangeLen, h::Vector)
-    # p = init ⋅ ccdf(st) + ∫ h dt - ∑ᵢ ∫ h ⋅ cdf(dstᵢ) dt
-    # p = init - ∑ᵢ init * cdf(dstᵢ) + ∫ h dt - ∑ᵢ ∫ h ⋅ cdf(dstᵢ) dt 
-    # p = init + ∫ h dt - ∑ᵢ init ⋅ cdf(dstᵢ) + ∫ h ⋅ cdf(dstᵢ) dt
-    dt = step(t)
-
-    p = init .+ [sum(dt * weights(ni,nj) * h[nj] for nj in 1:ni) 
-                                                 for (ni,nt) in enumerate(t)]
-    for dst in DST 
-        _fill_p!(init, dst, t, h, p) 
-    end
-
-    set_prop!(std, st, :h, h) 
-    set_prop!(std, st, :prob, p)
-end
-""
-function _fill_p!(init::Real, dst::AbstractDistribution, t::StepRangeLen, 
-                  h::Vector, p::Vector)
-    dt = step(t)
-
-    if init > 0
-        for (ni,nt) in enumerate(t)
-            τ = t[1]:dt:nt
-            
-            p[ni] -= init * cdf(dst, nt, t[1])
-            p[ni] -= sum(dt * weights(ni,nj) * h[nj] * cdf(dst, nt-nτ, nτ)
-                            for (nj,nτ) in enumerate(τ))
-        end
-    else
-        for (ni,nt) in enumerate(t)
-            τ = t[1]:dt:nt
-
-            p[ni] -= sum(dt * weights(ni,nj) * h[nj] * cdf(dst, nt-nτ, nτ)
-                            for (nj,nτ) in enumerate(τ))
-        end
-    end
-end
+## discretisation
+# The unknown is the expected number of entries into a state during each time
+# step. An entry during a step is equally likely at any moment of that step, so
+# that the probability of leaving `k` steps later follows from the cumulative
+# distribution, averaged over a step. This only takes differences of cumulative
+# distributions, and hence preserves the total probability for any time step.
 """
-    solve!(std::AbstractSTD, cls::AbstractSemiMarkovProcess; tsim::Number=1.0u"yr", dt::Number=4u"hr", tol::Real=1e-8)
+    mean_over_steps(f::Function, dt::Real, N::Int)
 
-Solve a state-transition diagram `std` using the semi-Markov process `cls`.
-This method handles non-exponential distributions by solving integral equations
-using matrix methods and convolution techniques.
+The mean of the function `f` over each of the first `N` steps of length `dt`.
+"""
+function mean_over_steps(f::Function, dt::Real, N::Int)
+    x, w = (-√(3/5), 0.0, √(3/5)), (5/18, 8/18, 5/18)
+    avg  = zeros(N)
+    fr   = f(0.0)
+    for n in 1:N
+        lb, ub = (n-1) * dt, n * dt
+        to = f(ub)
+        # a distribution which is narrow compared to the step needs more points
+        avg[n] = abs(to - fr) < 1e-2 && n > 1 ?
+            sum(w[i] * f(lb + (1 + x[i]) / 2 * dt) for i in 1:3) :
+            _QGK.quadgk(f, lb, lb + dt/4, lb + dt/2, ub, rtol=1e-10, atol=1e-14*dt)[1] / dt
+        fr = to
+    end
+    return avg
+end
+
+"""
+    Kernel
+
+A transition of a semi-Markov process with time step `dt`.
+
+- `fr`, `to`: the states,
+- `ω`: the weight for an entry at time zero, followed by the weight for an entry
+  during each step,
+- `first`: the probability that the sojourn time ends during each step after an
+  entry at time zero,
+- `rdF`: the probability that the sojourn time ends `k-1` steps after the step of
+  the entry, in reversed order, i.e., `rdF[K-k+1]`,
+- `kmin`: the smallest `k` for which this probability is not zero.
+"""
+struct Kernel
+    fr::Int
+    to::Int
+    ω::Vector{Float64}
+    first::Vector{Float64}
+    rdF::Vector{Float64}
+    kmin::Int
+end
+function Kernel(fr::Int, to::Int, dst::AbstractDistribution, t::AbstractRange, tol::Real)
+    u, dt, N = _UF.unit(eltype(t)), Float64(_UF.ustrip(step(t))), length(t) - 1
+    F(x) = Float64(lower(dst, _UF.uconvert(time_unit(dst), x * u)))
+
+    # number of steps until the sojourn time has ended, up to the tolerance
+    K = something(findfirst(k -> F(k * dt) >= 1 - tol, 1:N), N)
+
+    ω     = [eval_param(weight(dst), x * u) for x in vcat(0.0, ((1:N) .- 0.5) .* dt)]
+    first = [F(k * dt) - (k == 1 ? 0.0 : F((k-1) * dt)) for k in 1:N]
+
+    # the last step also covers the tail beyond the tolerance
+    K < N && (K += 1)
+    avg = mean_over_steps(F, dt, K)
+    K < N && (avg[K] = 1.0)
+    dF   = max.(diff(vcat(0.0, avg)), 0.0)
+    kmin = something(findfirst(>(0.0), dF), K + 1)
+
+    return Kernel(fr, to, ω, first, reverse(dF), kmin)
+end
+
+"The probability of ending during step `i` for entries `m`, except for those during step `i` itself."
+function convolve(kernel::Kernel, m::Vector{Float64}, i::Int)
+    rdF, ω, K = kernel.rdF, kernel.ω, length(kernel.rdF)
+    acc = 0.0
+    @inbounds @simd for j in max(1, i-K+1):min(i-1, i-kernel.kmin+1)
+        acc += rdF[K-i+j] * ω[j+1] * m[j]
+    end
+    return acc
+end
+
+## stochastic process
+"""
+    set_distributions!(std::MultiStateSystems.AbstractSTD)
+
+Set the distribution `:distr` of each transition with a constant `:rate` only,
+and check the distributions.
+"""
+function set_distributions!(std::AbstractSTD)
+    for s in states(std)
+        trs = transitions(std, s)
+        any(tr -> has_prop(std, tr, :distr), trs) || isempty(trs) || begin
+            all(tr -> has_prop(std, tr, :rate) && get_prop(std, tr, :rate) isa Number, trs) ||
+                throw(ArgumentError("each transition out of state $s needs a `distr`"))
+            total = sum(get_prop(std, tr, :rate) for tr in trs)
+            for tr in trs
+                set_prop!(std, tr, :distr,
+                    Exponential(1 / total, Float64(get_prop(std, tr, :rate) / total)))
+        end end
+        all(tr -> has_prop(std, tr, :distr), trs) ||
+            throw(ArgumentError("each transition out of state $s needs a `distr`"))
+    end
+end
+
+"""
+    solve!(std::MultiStateSystems.AbstractSTD, cls::SemiMarkovProcess;
+           tsim::Number=1.0u"yr", dt::Number=4.0u"hr", tol::Real=1e-8)
+
+Determine the probability `:prob` of each state in the state-transition diagram
+`std` over time, see [`SemiMarkovProcess`](@ref).
+
+Next to the probability, two other properties are set for each state: the expected
+number of entries `:H` since time zero, and the frequency of entries `:h`, i.e.,
+its derivative.
 
 # Arguments
-- `std::AbstractSTD`: The state-transition diagram to solve
-- `cls::AbstractSemiMarkovProcess`: The semi-Markov process instance
-- `tsim::Number`: Total simulation time, defaults to 1 year
-- `dt::Number`: Time step for computation and output, defaults to 4 hours
-- `tol::Real`: Tolerance for numerical computations, defaults to 1e-8
+- `tsim`: the simulated time,
+- `dt`: the time step of both the calculation and the output,
+- `tol`: the tail probability of a sojourn time that is neglected.
 
-# Note
-Semi-Markov processes require finer time discretization than Markov processes
-due to the numerical integration involved. The default time step is smaller (4 hours
-vs 1 day for Markov processes).
+!!! note
+    The error decreases with the square of the time step, and the computational
+    effort increases with it. The probabilities are positive and add up to one for
+    any time step, so compare the results for two time steps to judge the
+    accuracy.
+"""
+function solve!(std::AbstractSTD, cls::SemiMarkovProcess;
+                tsim::Number=1.0u"yr", dt::Number=4.0u"hr", tol::Real=1e-8)
+    init = Float64.(initial_probability(std))
+    set_distributions!(std)
+
+    t  = time_range(tsim, dt)
+    N  = length(t) - 1
+    Ns = ns(std)
+
+    kernels = [Kernel(Graphs.src(tr), Graphs.dst(tr), get_prop(std, tr, :distr), t, tol)
+                    for tr in transitions(std)]
+    for s in states(std)
+        out = [k.ω for k in kernels if k.fr == s]
+        isempty(out) && continue
+        total = sum(out)
+        all(ω -> all(>=(0), ω), out) || throw(ArgumentError(
+            "the weights of the transitions out of state $s need to be positive during " *
+            "the whole simulation, but the smallest is $(minimum(minimum, out))"))
+        all(<=(1 + 1e-6), total) || throw(ArgumentError(
+            "the weights of the transitions out of state $s need to add up to at most " *
+            "one, but add up to $(maximum(total)). For competing exponential " *
+            "distributions, use a `rate` for each transition"))
+    end
+
+    # expected number of entries into each state during each step
+    m    = [zeros(N) for _ in 1:Ns]
+    p    = [zeros(N+1) for _ in 1:Ns]
+    exits, entries = zeros(length(kernels)), zeros(Ns)
+    for s in 1:Ns p[s][1] = init[s] end
+
+    # entries and exits during the same step
+    B = zeros(Ns, Ns)
+    for i in 1:N
+        fill!(entries, 0.0)
+        fill!(B, 0.0)
+        for (n, k) in enumerate(kernels)
+            exits[n] = init[k.fr] * k.ω[1] * k.first[i] + convolve(k, m[k.fr], i)
+            entries[k.to] += exits[n]
+            B[k.to, k.fr] -= k.ω[i+1] * k.rdF[end]
+        end
+        if !iszero(B)
+            for s in 1:Ns B[s, s] += 1.0 end
+            entries .= B \ entries
+        end
+        for s in 1:Ns
+            m[s][i]   = entries[s]
+            p[s][i+1] = p[s][i] + entries[s]
+        end
+        for (n, k) in enumerate(kernels)
+            p[k.fr][i+1] -= exits[n] + k.ω[i+1] * k.rdF[end] * m[k.fr][i]
+    end end
+
+    # rounding can lead to a probability just below zero
+    for s in 1:Ns p[s] .= max.(p[s], 0.0) end
+
+    u⁻¹ = _UF.unit(eltype(t))^-1
+    for s in 1:Ns
+        set_prop!(std, s, :H, vcat(0.0, cumsum(m[s])))
+        set_prop!(std, s, :h, frequency(m[s], Float64(_UF.ustrip(step(t)))) * u⁻¹)
+    end
+    return set_solution!(std, cls, t, p)
+end
+
+"""
+    frequency(m::Vector, dt::Real)
+
+The frequency at each point in time, given the expected number of entries `m`
+during each step of length `dt`.
+"""
+function frequency(m::Vector, dt::Real)
+    length(m) == 1 && return [m[1], m[1]] ./ dt
+    inner = (m[1:end-1] .+ m[2:end]) ./ 2
+    return vcat(max(1.5 * m[1] - 0.5 * m[2], 0.0), inner,
+                max(1.5 * m[end] - 0.5 * m[end-1], 0.0)) ./ dt
+end
+
+## state convolution
+"""
+    state_conv(dst, h::AbstractVector, t::AbstractRange)
+    state_conv(dst, std::MultiStateSystems.AbstractSTD, s::Int)
+
+The probability over time of being in a state which is left after a sojourn time
+with distribution `dst`, if this state is entered with the frequency `h` at the
+points in time `t`, or together with state `s` of the solved semi-Markov process
+`std`.
+
+This gives the probability of states with a short sojourn time, e.g., a voltage
+dip of milliseconds, without including them in the semi-Markov process, which
+would then need a very small time step.
 
 # Example
 ```julia-repl
 julia> std = STD()
-julia> add_states!(std, power = [0u"MW", 100u"MW"], init = [0.0, 1.0])
-julia> add_transitions!(std, distr = [Weibull(1000u"hr", 2.0), 
-                                     LogNormal(log(100u"hr"), 0.5)], 
-                            states = [(2,1), (1,2)])
-julia> solve!(std, SemiMarkovProcess(), tsim=8760u"hr", dt=1u"hr")
+julia> add_states!(std, power = [100.0u"MW", 0.0u"MW"],
+                        init  = [1.0, 0.0])
+julia> add_transitions!(std, states = [(1,2), (2,1)],
+                             distr  = [Weibull(10.0u"yr", 2.0),
+                                       LogNormal(log(10.0)u"d", 0.3)])
+julia> solve!(std, SemiMarkovProcess(), tsim = 20.0u"yr", dt = 1.0u"d")
+julia> state_conv(LogNormal(log(2.0)u"hr", 0.25), std, 2)
 ```
 """
-function solve!(std::AbstractSTD, cls::AbstractSemiMarkovProcess; 
-                tsim::Number=1.0u"yr", dt::Number=4u"hr", tol::Real=1e-8)
-    # get the input
-    dt = dt |> unit(tsim)
-    t = zero(dt):dt:tsim
-
-    # solve the problem
-    U = get_U(std, t, tol)
-    A = ustrip(get_A(std, t, tol))
-    H = U \ A * unit(1/dt)
-
-    set_p!(std, t, H, tol)
-
-    # set the output
-    set_prop!(std, :cls, cls)
-    set_prop!(std, :time, t)
-
-    # set the solved status
-    set_info!(std, :solved, true)
+function state_conv(dst::AbstractDistribution, h::AbstractVector, t::AbstractRange)
+    length(h) == length(t) || throw(DimensionMismatch(
+        "got $(length(h)) frequencies for $(length(t)) points in time"))
+    dt = step(t)
+    return _state_conv(dst, [_UF.uconvert(_UF.NoUnits, (h[i] + h[i+1]) / 2 * dt)
+                                for i in 1:length(h)-1], t)
 end
-"""
-    state_conv(dst::MultiStateSystems.AbstractDistribution, h::Vector, t::StepRangeLen, f::Int)
+function state_conv(dst::AbstractDistribution, std::AbstractSTD, s::Int)
+    has_prop(std, s, :H) || throw(ArgumentError(
+        "the state-transition diagram is not solved with the SemiMarkovProcess()"))
+    return _state_conv(dst, diff(get_prop(std, s, :H)), get_prop(std, :time))
+end
+function _state_conv(dst::AbstractDistribution, m::Vector{Float64}, t::AbstractRange)
+    u, dt, N = _UF.unit(eltype(t)), Float64(_UF.ustrip(step(t))), length(m)
+    S(x) = Float64(upper(dst, _UF.uconvert(time_unit(dst), x * u)))
 
-Compute the convolution between a hazard function `h` and the complementary 
-cumulative distribution function (CCDF) of distribution `dst`. This function
-is used internally in semi-Markov process computations.
+    # number of steps until the state is left
+    K  = something(findfirst(k -> S(k * dt) <= 1e-14, 1:N), N)
+    K < N && (K += 1)
+    rS = reverse(mean_over_steps(S, dt, K))
+    ω  = [Float64(eval_param(weight(dst), (j - 0.5) * dt * u)) for j in 1:N]
 
-# Arguments
-- `dst::AbstractDistribution`: The transition time distribution
-- `h::Vector`: The hazard function values at time points
-- `t::StepRangeLen`: Time range for the computation
-- `f::Int`: Interpolation factor for refined time grid
-
-# Returns
-- `p::Vector`: Convolution result representing renewal probabilities
-
-This function performs interpolation of the hazard function, evaluates the CCDF
-of the distribution, and computes their convolution using FFT-based methods.
-"""
-function state_conv(dst::MultiStateSystems.AbstractDistribution, h::Vector, t::StepRangeLen, f::Int)
-    h_int = _INT.cubic_spline_interpolation(t, h)
-    time = 0.0 * unit(t[1]):step(t) / f:t[end]
-    h_array = [h_int(nt) for nt in time]
-    quant = 0.0 * unit(t[1]):step(t) / f:cquantile(dst, 1e-10)
-    ccdf_array = [ccdf(dst, nt) for nt in quant]
-    
-    # Perform convolution
-    conv_result = _DSP.conv(h_array*step(time), [0,ccdf_array...])
-    
-    # Truncate the convolution result to match the length of the time array
-    p = conv_result[1:length(h_array)][1:f:end]
-    
+    p = zeros(N + 1)
+    for i in 1:N
+        acc = 0.0
+        @inbounds @simd for j in max(1, i-K+1):i
+            acc += rS[K-i+j] * ω[j] * m[j]
+        end
+        p[i+1] = acc
+    end
     return p
 end
+
+# deprecated: the interpolation factor of v0.3 is no longer needed
+state_conv(dst::AbstractDistribution, h::AbstractVector, t::AbstractRange, ::Int) =
+    state_conv(dst, h, t)

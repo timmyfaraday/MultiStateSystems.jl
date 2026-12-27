@@ -1,0 +1,14 @@
+ugf,output_MW,probability
+eq. (19) feeder,0.0,0.1
+eq. (19) feeder,1.0,0.09
+eq. (19) feeder,2.0,0.81
+eq. (20) network,0.0,0.01
+eq. (20) network,1.0,0.018
+eq. (20) network,2.0,0.1701
+eq. (20) network,3.0,0.1458
+eq. (20) network,4.0,0.6561
+eq. (21) wind farm,0.0,0.307
+eq. (21) wind farm,2.0,0.0126
+eq. (21) wind farm,4.0,0.11907
+eq. (21) wind farm,6.0,0.10206
+eq. (21) wind farm,8.0,0.45927

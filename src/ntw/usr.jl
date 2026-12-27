@@ -8,107 +8,66 @@
 ################################################################################
 # Changelog:                                                                   #
 # v0.3.0 - init                                                                #
+# v0.4.0 - errors instead of a silent false, indices in own file               #
 ################################################################################
 
 # functions ####################################################################
 ## general
 nu(ntw::AbstractNetwork) = length(ntw.usr)
-nu(ntw::AbstractNetwork,u_node::Int) = length(ntw.ulib[u_node])
+nu(ntw::AbstractNetwork, u_node::Int) = length(usr_ids(ntw, u_node))
 usr(ntw::AbstractNetwork) = ntw.usr
-usr(ntw::AbstractNetwork,u_node::Int) = ntw.usr[ntw.ulib[u_node]]
+usr(ntw::AbstractNetwork, u_node::Int) = ntw.usr[usr_ids(ntw, u_node)]
 usr_ids(ntw::AbstractNetwork) = 1:nu(ntw)
-usr_ids(ntw::AbstractNetwork,u_node::Int) = ntw.ulib[u_node]
-usr_nodes(ntw::AbstractNetwork) = keys(ntw.ulib)
-
-## dependence
-init_eval_dep_usr(ntw::AbstractNetwork, kwargs::Iterators.Pairs, Nu::Int) =
-    if haskey(kwargs, :eval_dep)
-        set_info!(ntw, :eval_dep, kwargs[:eval_dep])
-        return length(ntw.usr) .+ (1:Nu)
-    else
-        return nothing
-    end
-
-## indices
-"""
-    EENS(usr::MultiStateSystems.PropDict)
-
-Expected Energy Not Served (EENS) [MWh]
-
-`EENS(usr)` gives the EENS when an user's demand equals the maximal output of 
-the system for that user.
-"""
-EENS(usr::PropDict) =
-    8760u"hr"*sum((maximum(usr[:ugf].val).-usr[:ugf].val).*usr[:ugf].prb) |> u"MWh"
-
-"""
-    GRA(usr::MultiStateSystems.PropDict)
-
-Generation Ratio Availability (GRA) [-]
-
-- `GRA(usr,GR)` gives the probability of transferring at least the GR to a
-  user through the network.
-- `GRA(usr)` gives a user's GRA for a GR ranging from 0.0 to 1.0.
-- `GRO(usr,GR)` gives the output towards a user for a given GR
-"""
-GRA(usr::PropDict) = [GRA(usr,GR) for GR in 0.0:0.01:1.0]
-GRA(usr::PropDict,GR::Float64) =
-    sum(usr[:ugf].prb[findfirst(x -> x .>= GRO(usr,GR),usr[:ugf].val):end])
-GRO(usr::PropDict,GR::Float64) = GR*maximum(usr[:ugf].val)
+usr_ids(ntw::AbstractNetwork, u_node::Int) = get(ntw.ulib, u_node, Int[])
 
 ## user
+function _add_user!(ntw::AbstractNetwork, kwargs, ids)
+    haskey(kwargs, :node) || throw(ArgumentError("a user needs the argument `node`"))
+    unknown = setdiff(get(kwargs, :ind, Symbol[]), indices)
+    isempty(unknown) || throw(ArgumentError(
+        "unknown index $(join(unknown, ", ")), choose from $(join(indices, ", "))"))
+    add_vertex!(ntw, kwargs[:node])
+    return add_element!(ntw, ntw.usr, ntw.ulib, kwargs[:node], kwargs, ids)
+end
 """
     add_user!(ntw::MultiStateSystems.AbstractNetwork; kwargs...)
 
-Adds a single user to the network `ntw` and fills their corresponding
-`PropDict` with the named arguments `kwargs`.
+Add a single user to the network `ntw`, with the named arguments `kwargs` as its
+properties. The argument `node` is obligatory. The argument `ind` lists the
+indices to determine when solving the network, i.e., `:EENS` and `:GRA`, see
+[`EENS`](@ref) and [`GRA`](@ref). Any other argument is stored as is.
 
 # Example
 ```julia-repl
-julia> ntwᵖʷʳ = ntw()
-julia> add_source!(ntwᵖʷʳ, node = 1,
-                           ind  = [:EENS])
+julia> ntw = Network()
+julia> add_user!(ntw, node = 1,
+                      ind  = [:EENS, :GRA])
 ```
 """
-function add_user!(ntw::AbstractNetwork; kwargs...)
-    haskey(kwargs,:node) || return false
-    
-    add_vertex!(ntw, kwargs[:node])
-
-    info = UserInfo()
-    set_eval_info!(info; kwargs...)
-
-    push!(ntw.usr, PropDict(:info => info, kwargs...))
-    update_lib!(:node, ntw.usr, ntw.ulib)
-    return true
-end
+add_user!(ntw::AbstractNetwork; kwargs...) =
+    _add_user!(ntw, PropDict(kwargs...), nothing)
 """
     add_users!(ntw::MultiStateSystems.AbstractNetwork; kwargs...)
 
-Adds multiple users to the network `ntw` and fills their corresponding
-`PropDict` with the named arguments `kwargs`. Either an uniform arguments is
-given which holds for all components or an array is given whith specific
-argument for each component.
+Add multiple users to the network `ntw`. Each of the named arguments `kwargs` is
+either an array with a specific value for each user, or a single value which holds
+for all users. See [`add_user!`](@ref) for the properties known to the package.
+
+If `eval_dep = true`, the users are evaluated jointly: state `n` of the generating
+function of one user occurs together with state `n` of all others. This is needed
+to use these users as elements of another network, as they depend on the same
+components.
 
 # Example
 ```julia-repl
-julia> ntwᵖʷʳ = ntw()
-julia> add_sources!(ntwᵖʷʳ, node = [1,5,8],
-                            ind  = [:EENS])
+julia> ntw = Network()
+julia> add_users!(ntw, node = [1, 5, 8],
+                       ind  = [:EENS])
 ```
 """
 function add_users!(ntw::AbstractNetwork; kwargs...)
-    (test(kwargs) && haskey(kwargs,:node)) || return false
-
-    node, Nn = kwargs[:node], length(kwargs[:node])
-    
-    eval_dep_ids = init_eval_dep_usr(ntw, kwargs, Nn)
-
-    for ni in 1:Nn
-        prop_dict = reduce(kwargs, ni, excl=[:node])
-        set_eval_dep!(prop_dict, ni, eval_dep_ids)
-        
-        add_user!(ntw; node=node[ni], prop_dict...)
-    end
+    idx = item_indices(kwargs)
+    ids = group_ids(ntw.usr, kwargs, length(idx))
+    for id in idx _add_user!(ntw, item(kwargs, id), ids) end
     return true
 end

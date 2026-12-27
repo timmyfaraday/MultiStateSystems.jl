@@ -27,4 +27,22 @@
         @test isapprox(_MSS.GRA(ntw, 0.7), 0.8019)
     end
 
+    @testset "Rounding, demand and time series" begin
+        # ten sources of 0.7 MW: 7 out of 10 deliver a ratio of 0.7
+        ugf = UGF(:power, collect(0:10) .* 0.7u"MW", fill(1/11, 11))
+        @test GRA(ugf, 0.7) ≈ 4/11
+        @test GRA(ugf, 0) ≈ GRA(ugf)[1] ≈ 1.0
+        @test GRA(ugf, 1) ≈ GRA(ugf)[end] ≈ 1/11
+        @test_throws ArgumentError GRA(ugf, 1.2)
+
+        ugf = UGF(:power, [0.0u"MW", 2.0u"MW"], [0.1, 0.9])
+        @test EENS(ugf) ≈ 1752.0u"MWh"
+        @test EENS(ugf, demand = 1.0u"MW") ≈ 876.0u"MWh"
+        @test_throws ArgumentError EENS(UGF(:power))
+
+        ugf = UGF(:flow, [0.0u"m^3/hr", 2.0u"m^3/hr"], [[0.0, 0.1], [1.0, 0.9]])
+        @test EENS(ugf) ≈ [0.0, 1752.0]u"m^3"
+        @test GRA(ugf, 0.5) ≈ [1.0, 0.9]
+    end
+
 end

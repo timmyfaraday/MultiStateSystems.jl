@@ -1,144 +1,110 @@
-# Network
-
-## Quick Links
-
-```@index
-Pages = ["network.md"]
-```
+# Networks
 
 ## Introduction
 
-In its essence, a network (abbr: ntw) is a collection of sources, components and
-users mapped onto a directed [multigraph](https://en.wikipedia.org/wiki/Multigraph).
+A network connects sources, components and users. It is a directed graph:
+- a **source** is located at a node, and gives an output,
+- a **component** is located on an edge or at a node, and limits the power that it can
+  transfer,
+- a **user** is located at a node, and receives the output.
 
-Any network has eight attributes:
-1. a multigraph `ntw.graph::DiMultigraph`
-2. network properties `ntw.props::PropDict`
-3. components `ntw.cmp::Vector{PropDict}`
-4. sources `ntw.src::Vector{PropDict}`
-5. users `ntw.usr::Vector{PropDict}`
-6. component library `ntw.clib::LibDict`
-7. source library `ntw.slib::LibDict`
-8. users library `ntw.ulib::LibDict`
+The output towards a user is the maximum flow from all sources to that user, given the
+state of all sources and components. Hence, a series connection is limited by its
+weakest element, and the output of a parallel connection adds up.
 
-## Constructors
+```@example network
+using MultiStateSystems, Unitful
 
-One constructor is implemented:
-```@docs
-MultiStateSystems.Network()
+unit  = solvedSTD(prob = [0.95, 0.05], power = [50.0u"MW", 0.0u"MW"])
+cable = solvedSTD(prob = [0.99, 0.01], power = [80.0u"MW", 0.0u"MW"])
+
+ntw = Network()
+add_sources!(ntw, node = [1, 2], std = unit)
+add_components!(ntw, edge = [(1,3), (2,3)], std = cable)
+add_bidirectional_component!(ntw, edge = (1,2), std = cable)
+add_user!(ntw, node = 3, ind = [:EENS])
+solve!(ntw)
+ntw.usr[1][:str]
 ```
 
-## Info
+This is the structure function towards the user, i.e., its output for given states of the
+sources `s` and components `c`. Its value for all combinations of states gives the
+[generating function](@ref "Generating Functions"):
 
-A number of properties are defined for networks captured by `NetworkInfo`.
-
-* `solved`:
-    the solved property describes whether the ugf of a network's users have been
-    determined.
-
-* `dependent_source`:
-    the dependent source property flags that the output of all sources in the
-    network are dependent on an uniform source, e.g., wind turbines in a single
-    windfarm.
-
-## Component
-
-Any component (abbr: cmp) is represented by a `PropDict` mapped onto either the
-vertices or edges of the multigraph `ntw.graph`. The collection of all
-components is stored in `ntw.cmp`, which is a vector.
-
-The link between the component id, i.e., its index in `ntw.cmp`, and the
-vertex/edge of `ntw.graph` to which it is mapped is stored in `ntw.clib`
-(key: vertex/edge, value: [cmp...]).
-
-Any property may be added to the `Propdict` representing the component, however
-certain properties are reserved for specific functionality of the tool, each
-linked to a specific key [Symbol].
-
-* `:node` is reserved for the component's node in the multigraph `ntw.graph`
-* `:edge` is reserved for the component's edge in the multigraph `ntw.graph`
-* `:std` is reserved for the state-transition diagram of the component
-
-!!! note
-    In order to link the specific component to either a vertex or an edge of the
-    network, it is obligatory to provide them through the named argument `:node`
-    or `:edge`, respectively.
-
-Components may either be added to a network individually or grouped using,
-respectively:
-
-```@docs
-add_component!(ntw::MultiStateSystems.AbstractNetwork; kwargs...)
+```@example network
+[ntw.usr[1][:ugf].val ntw.usr[1][:ugf].prb]
 ```
 
 ```@docs
-add_components!(ntw::MultiStateSystems.AbstractNetwork; kwargs...)
+Network
 ```
 
-## Source
+## The arguments
 
-Any source (abbr: src) is represented by a `PropDict` mapped onto either the
-vertices of the multigraph `ntw.graph`. The collection of all sources is stored
-in `ntw.src`, which is a vector.
+All elements are added in the same way: the named arguments are the properties of the
+element. The plural functions take a vector for the arguments that differ between the
+elements, and a single value for those that are the same.
 
-The link between the source id, i.e., its index in `ntw.src`, and the vertex of
-`ntw.graph` to which it is mapped is stored in `ntw.slib`
-(key: vertex, value: [cmp...]).
+| Argument | Of | Meaning |
+|:---------|:---|:--------|
+| `node` | source, component, user | the node at which the element is located |
+| `edge` | component | the tuple `(fr, to)` of nodes |
+| `std` | source, component | a solved state-transition diagram |
+| `ugf` | source, component | a generating function |
+| `ntw` | source, component | another network and the index of its user, `(ntw, 1)` |
+| `dep` | source | the source is dependent, see [Dependence](@ref) |
+| `eval_dep` | source, component, user | the elements are in the same state, see [Dependence](@ref) |
+| `ind` | user | the [Indices](@ref) to determine |
 
-Any property may be added to the `Propdict` representing the source, however
-certain properties are reserved for specific functionality of the tool, each
-linked to a specific key [Symbol].
+An element without `std`, `ugf` or `ntw` is perfect: it never fails and has an unlimited
+capacity.
 
-* `:node` is reserved for the source's node in the multigraph `ntw.graph`
-* `:std` is reserved for the state-transition diagram of the source
-* `:ntw` is reserved for the tuple (ntw,usr) representing the source, where usr is the user-id [Int] of the network ntw.
-* `:dep_source` is reserved for the `dependent_source` property.
-* `:dep_eval` is reserved for the `dependent_evaluation` property.
-
-!!! note
-    In order to link the specific source to a vertex of the network, it is
-    obligatory to provide them through the named argument `:node`.
-
-Sources may either be added to a network individually or grouped using,
-respectively:
+## Sources
 
 ```@docs
-add_source!(ntw::MultiStateSystems.AbstractNetwork; kwargs...)
+add_source!
+add_sources!
 ```
 
+## Components
+
 ```@docs
-add_sources!(ntw::MultiStateSystems.AbstractNetwork; kwargs...)
+add_component!
+add_components!
+add_bidirectional_component!
+add_bidirectional_components!
 ```
 
 ## Users
 
-Any user (abbr: usr) is represented by a `PropDict` mapped onto either the
-vertices of the multigraph `ntw.graph`. The collection of all users is stored
-in `ntw.usr`, which is a vector.
-
-The link between the user id, i.e., its index in `ntw.usr`, and the vertex of
-`ntw.graph` to which it is mapped is stored in `ntw.ulib`
-(key: vertex, value: [cmp...]).
-
-Any property may be added to the `Propdict` representing the user, however
-certain properties are reserved for specific functionality of the tool, each
-linked to a specific key [Symbol].
-
-* `:node` is reserved for the user's vertex in the multigraph `ntw.graph`
-* `:std` is reserved for the state-transition diagram of the user
-* `:ind` is reserved for the user's indices
-
-!!! note
-    In order to link the specific user to a vertex of the network, it is
-    obligatory to provide them through the named argument `:node`.
-
-Users may either be added to a network individually or grouped using,
-respectively:
-
 ```@docs
-add_user!(ntw::MultiStateSystems.AbstractNetwork; kwargs...)
+add_user!
+add_users!
 ```
 
+## Solution
+
 ```@docs
-add_users!(ntw::MultiStateSystems.AbstractNetwork; kwargs...)
+solve!(ntw::MultiStateSystems.AbstractNetwork)
 ```
+
+## Networks in networks
+
+A network can be the source or a component of another network. This splits a large system
+into small ones, which are solved much faster:
+
+```@example network
+feeder = Network()
+add_source!(feeder, node = 2, std = unit)
+add_component!(feeder, edge = (2,1), std = cable)
+add_user!(feeder, node = 1)
+
+plant = Network()
+add_sources!(plant, node = 1, ntw = fill((feeder, 1), 10))
+add_user!(plant, node = 1, ind = [:EENS])
+solve!(plant)
+plant.usr[1][:EENS]
+```
+
+There is no need to solve the feeder first. Although it is the same network, the plant
+has ten independent feeders.

@@ -3,35 +3,29 @@ using MultiStateSystems
 
 makedocs(
     modules     = [MultiStateSystems],
-    format      = Documenter.HTML(
-        mathengine = Documenter.MathJax(),
-        prettyurls = get(ENV, "CI", "false") == "true"
-    ),
+    format      = Documenter.HTML(mathengine = Documenter.MathJax()),
     sitename    = "MultiStateSystems.jl",
     authors     = "Tom Van Acker, Glenn Emmers",
-    checkdocs   = :exports,  # Check that exports are documented
-    warnonly    = [:missing_docs, :cross_references],  # Only warn, don't fail
+    checkdocs   = :exports,
     pages       = [ "Home"              => "index.md",
-                    "Getting Started"   => "quickguide.md",
-                    "DSL Manual"        =>
-                        [ "State-Transition Diagram"=> "std.md",
-                          "Distributions"           => "distribution.md",
-                          "Generating Functions"    => "ugf.md",
-                          "Network"                 => "network.md"],
-                    "Models Manual"     =>
-                        [ "Stochastic Processes"    => "processes.md",
-                          "Generating Operators"    => "ugo.md"],
-                    "Integrations"      =>
-                        [ "DCIDE Integration"       => "dcide.md"],
-                    "Output"            =>
-                        [ "Indices"                 => "indices.md"],
-                    "API Reference"     => "api_functions.md"
+                    "Getting Started"   => "start.md",
+                    "Manual"            =>
+                         ["State-Transition Diagrams"  => "std.md",
+                          "Distributions"              => "distributions.md",
+                          "Stochastic Processes"       => "process.md",
+                          "Networks"                   => "network.md",
+                          "Dependence"                 => "dependence.md",
+                          "Generating Functions"       => "ugf.md",
+                          "Indices"                    => "indices.md",
+                          "DCIDE"                      => "dcide.md"],
+                    "Examples"          => "examples.md",
+                    "Developer"         =>
+                         ["Developer's Guide"          => "guide.md",
+                          "Mathematical Background"    => "math.md"]
                   ]
 )
 
-# Use GitHub token authentication instead of SSH keys
 deploydocs(
-    repo = "github.com/timmyfaraday/MultiStateSystems.jl.git",
-    devbranch = "main",
-    push_preview = true
+     repo = "github.com/timmyfaraday/MultiStateSystems.jl.git",
+     devbranch = "main"
 )

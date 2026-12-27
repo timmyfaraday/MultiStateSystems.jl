@@ -1,0 +1,8 @@
+example,quantity,script,monte_carlo
+degradation largest difference,dt = 50.0 hr,0.000148135,
+degradation largest difference,dt = 10.0 hr,5.90579e-6,
+degradation largest difference,dt = 2.0 hr,2.36166e-7,
+monitoring system,normal operation,0.884093,0.884151
+monitoring system,reinstallation,0.0037035,0.0037098
+monitoring system,restoration,0.00124152,0.0012432
+monitoring system,halted,0.110962,0.110896

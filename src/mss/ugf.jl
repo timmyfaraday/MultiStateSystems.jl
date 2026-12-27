@@ -8,117 +8,74 @@
 ################################################################################
 # Changelog:                                                                   #
 # v0.3.0 - init                                                                #
+# v0.4.0 - checked input, tolerant state merging                               #
 ################################################################################
 
 # structs ######################################################################
 """
-    UGF
+    UGF(msr::Symbol, val::AbstractVector, prb::AbstractVector; rdc::Bool=true)
+    UGF(msr::Symbol, std::MultiStateSystems.AbstractSTD; rdc::Bool=true)
 
-An ugf is a struct containing: a measure `msr`, corresponding values `val` and 
-associated probabilities `prb`, with default constructor: 
-    
-    UGF(msr::Symbol, val::Vector, prb::Vector; red::Bool=true)
+A universal generating function for the measure `msr`, i.e., `:power` or `:flow`,
+with the values `val` and associated probabilities `prb`, or those of the solved
+state-transition diagram `std`.
 
-A UGF constructor for a specific measure `msr` based on a given value vector 
-`val` and associated probability vector `prb`.
+The states are sorted and those with the same value are merged, unless
+`rdc = false`. The probability of a state is either a number or a time series.
 
-This function automatically reduces the state-space to where only unique values
-and associated probabilites remain. This behavior is circumvented by passing the
-optional argument `rdc=false`.
+# Fields
+- `msr`: the measure,
+- `val`: the value of each state,
+- `prb`: the probability of each state.
 
 # Example
 ```julia-repl
-julia> ugfᵍᵉⁿ = UGF(:power, [0.0u"MW",0.0u"MW",2.0u"MW"], [0.1,0.2,0.7])
-julia> isequal(ugfᵍᵉⁿ.val, [0.0u"MW",2.0u"MW"])
-true
-
-julia> ugfᵍᵉⁿ = UGF(:power, [0.0u"MW",0.0u"MW",2.0u"MW"], [0.1,0.2,0.7], rdc=false)
-julia> isequal(ugfᵍᵉⁿ.val, [0.0u"MW",0.0u"MW",2.0u"MW"])
-true
+julia> ugf = UGF(:power, [0.0u"MW", 0.0u"MW", 2.0u"MW"], [0.1, 0.2, 0.7]);
+julia> ugf.val
+2-element Vector{Quantity{Float64, 𝐋^2 𝐌 𝐓^-3, Unitful.FreeUnits{(MW,), 𝐋^2 𝐌 𝐓^-3, nothing}}}:
+ 0.0 MW
+ 2.0 MW
 ```
 """
-struct UGF <: AbstractUGF
+struct UGF{V<:AbstractVector,P<:AbstractVector} <: AbstractUGF
     msr::Symbol
-    val::Vector
-    prb::Vector
+    val::V
+    prb::P
 
-    # default constructor
-    UGF(msr::Symbol, val::Vector, prb::Vector; rdc::Bool=true) =
-        rdc ? new(msr,reduce(val,prb)...) : new(msr,val,prb)
+    function UGF(msr::Symbol, val::AbstractVector, prb::AbstractVector; rdc::Bool=true)
+        msr in MsrSet || throw(ArgumentError(
+            "the measure needs to be one of $(join(MsrSet, ", ")), got $msr"))
+        length(val) == length(prb) || throw(DimensionMismatch(
+            "got $(length(val)) values and $(length(prb)) probabilities"))
+        if rdc val, prb = merge_states(val, prb) end
+        return new{typeof(val),typeof(prb)}(msr, val, prb)
+    end
 end
 
 # constructors #################################################################
-## unit probability
-""
-function UGF(msr::Symbol)
-    prb = [1.0]
-    val = [get_max(msr)]
-
-    return UGF(msr, val, prb)
+function UGF(msr::Symbol, std::AbstractSTD; rdc::Bool=true)
+    get_info(std, :solved) || throw(ArgumentError(
+        "the state-transition diagram needs to be solved first"))
+    get_msr(std) == msr || throw(ArgumentError(
+        "the state-transition diagram has no measure $msr"))
+    return UGF(msr, identity.(get_sprop(std, msr)), get_sprop(std, :prob); rdc=rdc)
 end
-
-## std-based 
 """
-    UGF(msr::Symbol, std::MultiStateSystems.AbstractSTD)
+    UGF(msr::Symbol)
 
-A UGF constructor for a specific measure `msr` based on a given state-transition
-diagram `std`.
-
-This function automatically reduces the state-space to where only unique values
-and associated probabilites remain.
-
-# Example
-```julia-repl
-julia> stdᵍᵉⁿ = solvedSTD(prob  = [0.1,0.2,0.7],
-                          power = [0.0u"MW",0.0u"MW",2.0u"MW"])
-julia> ugfᵍᵉⁿ = UGF(:power, stdᵍᵉⁿ)
-julia> isequal(ugfᵍᵉⁿ.val,[0.0u"MW",2.0u"MW"])
-true
-```
+The universal generating function of a perfect element, i.e., with an unlimited
+output.
 """
-UGF(msr::Symbol, std::AbstractSTD) = 
-    UGF(msr,get_sprop(std,msr),get_sprop(std,:prob))
-
-## empty 
-################################################################################
-# WARNING:  The empty constructor needs to be last in order to overwrite the   #
-#           empty constructor created by other contructors, see: discourse -   #
-#           keyword argument contructor breaks incomplete constructor.         #                                               #
-################################################################################
-""
-function UGF()
-    msr = :msr
-    prb = Vector()
-    val = Vector()
-
-    return UGF(msr,val,prb)
-end
+UGF(msr::Symbol) = UGF(msr, [get_max(msr)], [1.0])
 
 # functions ####################################################################
-## setter
-""
-function set_ugf!(ntw::AbstractNetwork)
-    msr = ntw.props[:msr]
-    for cmp in cmp(ntw) if !haskey(cmp,:ugf) cmp[:ugf] = cmp_ugf(msr,cmp) end end
-    for src in src(ntw) if !haskey(src,:ugf) src[:ugf] = src_ugf(msr,src) end end
+Base.length(ugf::AbstractUGF) = length(ugf.val)
+Base.show(io::IO, ugf::UGF) = print(io, "UGF($(ugf.msr), $(length(ugf)) states)")
+function Base.show(io::IO, ::MIME"text/plain", ugf::UGF)
+    print(io, "UGF($(ugf.msr)) with $(length(ugf)) states:")
+    for (n, (val, prb)) in enumerate(zip(ugf.val, ugf.prb))
+        n > 20 && (print(io, "\n  …"); break)
+        print(io, "\n  ", val, " => ",
+              length(prb) == 1 ? only(prb) : "$(prb[1]) … $(prb[end])")
+    end
 end
-
-## cmp
-""
-function cmp_ugf(msr::Symbol, cmp::PropDict)
-    if haskey(cmp,:std) return UGF(msr,cmp[:std]) end
-    if haskey(cmp,:ntw) ntw, id = cmp[:ntw]; return ntw.usr[id][:ugf] end
-    
-    return UGF(msr)
-end
-
-## src 
-""
-function src_ugf(msr::Symbol,src::PropDict)
-    if haskey(src,:dep) return UGF(msr,[(1.0)get_unit(msr)],[1.0]) end
-    if haskey(src,:std) return UGF(msr,src[:std]) end
-    if haskey(src,:ntw) ntw, id = src[:ntw]; return ntw.usr[id][:ugf] end
-    
-    return UGF(msr)
-end
-

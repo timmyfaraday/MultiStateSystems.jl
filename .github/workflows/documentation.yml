@@ -1,0 +1,30 @@
+name: Documentation
+on:
+  push:
+    branches: [main]
+    tags: '*'
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+# Deploying to gh-pages needs write access, which the GitHub token has. A tag that
+# TagBot pushes with this token does not trigger this workflow: run it by hand for
+# that tag (Actions > Documentation > Run workflow) to update the stable version.
+permissions:
+  contents: write
+  statuses: write
+jobs:
+  docs:
+    if: "!contains(github.event.head_commit.message, 'skip ci')"
+    name: Documentation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+      - name: Install Dependencies
+        run: julia --project=docs -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.instantiate()'
+      - name: Build and Deploy
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: julia --project=docs docs/make.jl

@@ -1,6 +1,11 @@
 [deps]
 Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
 MultiStateSystems = "63dd226a-9d27-42a2-9f4c-7f7a071798e0"
+Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
+
+[sources]
+MultiStateSystems = {path = ".."}
 
 [compat]
 Documenter = "1"
