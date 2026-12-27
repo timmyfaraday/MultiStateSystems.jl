@@ -9,6 +9,7 @@
 # Changelog:                                                                   #
 # v0.4.0 - init                                                                #
 # v0.4.1 - parallel units, flow direction, ratings, demand of the loads        #
+# v0.5.0 - assessment with plain JSON                                          #
 ################################################################################
 
 @testset "DCIDE" begin
@@ -179,7 +180,8 @@
         # the power in the design has priority over the rated power
         @test _MSS.dcide_demand(element("load", "motor", P = 40, set = 25, units = 2)) ≈ 50.0u"kW"
         # the ports of a bus do not have a rating of the bus
-        @test _MSS.dcide_power(element("bus", "bus", P = 40)) == Inf * u"W"
+        json = solve!(design([element("grid", "utility"), element("bus", "bus", P = 40)], [("grid0", "bus0")]))
+        @test result(json, "bus")["ugf"].val == [Inf * u"W"]
     end
 
     @testset "Shared capacity" begin
@@ -213,6 +215,117 @@
         # solved once more, with a load of an unknown demand
         json["componentInstances"][4] = element("loada", "motor")
         @test !haskey(solve!(json), "system")
+    end
+
+    # reliability data for the tests only
+    qty(value, unit) = Dict{String,Any}("value" => value, "unit" => unit)
+    rdata = Dict{String,Any}(
+        "components" => Dict{String,Any}(
+            "drive"  => Dict("failureRate" => qty(1.0, "1/yr"), "repairTime" => qty(1, "yr"), "source" => "test"),
+            "better" => Dict("failureRate" => qty(1.0, "1/yr"), "repairTime" => qty(8760/9, "h")),
+            "cable"  => Dict("failureRate" => qty(2.0, "1/(km yr)"), "repairTime" => qty(365/2, "d"))),
+        "defaults"   => Dict{String,Any}("converter" => "drive", "cable" => "cable"))
+
+    @testset "Assessment" begin
+        chain = [("grid0", "bus0"), ("bus1", "conva0"), ("bus1", "convb0"),
+                 ("conva1", "loada0"), ("convb1", "loadb0")]
+        json = design([element("grid", "utility"), element("bus", "bus"),
+                       element("conva", "converter", P = 10, units = 2), element("convb", "converter", P = 10),
+                       element("loada", "motor", P = 10), element("loadb", "motor", P = 5)], chain)
+        json["connections"][1]["length"] = qty(500, "m")        # 1/yr for 0.5 yr, A = 2/3
+        result(json, "convb")["specifications"]["availability"] = Dict{String,Any}("A" => 0.8)
+        copy = deepcopy(json)
+        res  = dcide_availability(json, data = rdata)
+        @test json == copy                                      # the design is not changed
+
+        value(x, keys...) = foldl(getindex, keys; init = x)["value"]
+        comp = res["components"]
+        A    = (cable = 2/3, a = 1 - 0.5^2, b = 0.8)
+        @test comp["conva"]["reliability"]["availability"] ≈ 0.5
+        @test comp["conva"]["reliability"]["source"] == "test"
+        @test value(comp, "conva", "reliability", "repairTime") ≈ 8760
+        @test comp["convb"]["reliability"]["source"] == "design"
+        @test res["connections"]["grid0-bus0"]["reliability"]["availability"] ≈ A.cable
+        @test isnothing(res["connections"]["bus1-conva0"]["reliability"])
+        @test comp["loada"]["supply"]["availability"] ≈ A.cable * A.a
+        @test comp["loadb"]["supply"]["availability"] ≈ A.cable * A.b
+        @test comp["bus"]["supply"]["availability"] ≈ A.cable
+        @test res["system"]["availability"] ≈ prod(A)
+        @test value(res, "system", "demand") ≈ 15e3
+        @test value(res, "system", "downtime") ≈ (1 - prod(A)) * 8760
+        @test value(res, "system", "energyNotServed") ≈
+            8760 * (10 * (1 - A.cable * A.a) + 5 * (1 - A.cable * A.b))
+        # the contribution: the system without the failures of that element, all units at once
+        @test value(res["connections"], "grid0-bus0", "contribution") ≈ (A.a * A.b - prod(A)) * 8760
+        @test value(comp, "conva", "contribution") ≈ (A.cable * A.b - prod(A)) * 8760
+        @test value(comp, "convb", "contribution") ≈ (A.cable * A.a - prod(A)) * 8760
+        @test value(comp, "grid", "contribution") == 0
+        codes = [w["code"] for w in res["warnings"]]
+        @test count(==("no-data"), codes) == 2                  # no data, and cables without a length
+
+        # another component for a type, or for a single element
+        better = dcide_availability(json, data = rdata, defaults = Dict("converter" => "better"))
+        @test better["components"]["conva"]["reliability"]["availability"] ≈ 0.9
+        result(json, "convb")["specifications"]["availability"] = Dict{String,Any}("component" => "better")
+        single = dcide_availability(json, data = rdata)
+        @test single["components"]["convb"]["reliability"]["availability"] ≈ 0.9
+        @test single["components"]["conva"]["reliability"]["availability"] ≈ 0.5
+        # without any data, nothing fails
+        delete!(result(json, "convb")["specifications"], "availability")
+        @test dcide_availability(json)["system"]["availability"] == 1.0
+    end
+
+    @testset "Assessment with files" begin
+        mktempdir() do dir
+            input, output = joinpath(BASE_DIR, "examples/dcide/data/test.json"), joinpath(dir, "result.json")
+            open(io -> JSON.print(io, rdata), joinpath(dir, "data.json"), "w")
+            dcide_availability(input, output, data = joinpath(dir, "data.json"))
+            before, after = JSON.parsefile(input), JSON.parsefile(output)
+            res = after["availabilityAssessment"]
+            @test all(after[key] == before[key] for key in keys(before))
+            # the design does not give the demand of its motors
+            @test haskey(res, "system") && isnothing(res["system"])
+            @test Set(w["code"] for w in res["warnings"]) == Set(["no-data", "no-demand", "battery"])
+            @test Set(keys(res["components"])) == Set(c["id"] for c in before["componentInstances"])
+            @test Set(keys(res["connections"])) == Set(c["id"] for c in before["connections"])
+            # the output is an input as well, the previous result is replaced
+            for c in after["componentInstances"]
+                c["componentType"] == "motor" && (c["configuration"]["ports"][1]["power"]["value"] = 30e3)
+            end
+            open(io -> JSON.print(io, after), output, "w")
+            dcide_availability(output, output, data = rdata)
+            res = JSON.parsefile(output)["availabilityAssessment"]
+            @test 0 < res["system"]["availability"] < 1
+            @test res["system"]["demand"]["value"] == 60e3
+            # the same as with the network itself
+            for c in after["componentInstances"]
+                c["componentType"] == "converter" && (c["specifications"]["availability"] = Dict(:A => 0.5))
+            end
+            @test solve!(after)["system"]["availability"] ≈ res["system"]["availability"]
+        end
+    end
+
+    @testset "Assessment input" begin
+        chain = [("grid0", "wind0"), ("wind1", "load0")]
+        json  = design([element("grid", "utility"), element("wind", "converter"), element("load", "motor", P = 1)], chain)
+        conv  = result(json, "wind")
+        conv["componentType"] = "windmill"
+        @test_throws "windmill" dcide_availability(json)
+        @test dcide_availability(json, roles = Dict("windmill" => :component))["system"]["availability"] == 1
+        @test dcide_availability(json, roles = Dict("windmill" => "component"))["system"]["availability"] == 1
+        @test_throws "unknown role" dcide_availability(json, roles = Dict("windmill" => :mill))
+        conv["componentType"] = "converter"
+        for av in (Dict("A" => 1.1), Dict("A" => "high"), Dict("component" => "other"),
+                   Dict("failureRate" => qty(1, "1/yr")), Dict("repairTime" => qty(1, "h")),
+                   Dict("failureRate" => qty(1, "1/week"), "repairTime" => qty(1, "h")),
+                   Dict("failureRate" => qty(-1, "1/yr"), "repairTime" => qty(1, "h")))
+            conv["specifications"]["availability"] = av
+            @test_throws ArgumentError dcide_availability(json, data = rdata)
+        end
+        delete!(conv["specifications"], "availability")
+        json["connections"][1]["to"]["componentInstanceId"] = "gone"
+        @test_throws "both ends" dcide_availability(json)
+        @test_throws ArgumentError dcide_availability(Dict("a" => 1))
     end
 
     @testset "Input" begin

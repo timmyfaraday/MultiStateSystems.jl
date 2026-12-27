@@ -58,7 +58,8 @@ solve!(json::AbstractDict, cls::MultiStateSystems.AbstractStochasticProcess=Stea
 | component at a node, and user | `bus`, `panel` |
 | user | `motor` |
 
-Any other type results in an `ArgumentError`. The following entries of an element are
+Any other type results in an `ArgumentError`, unless its role is given to
+[`dcide_availability`](@ref). The following entries of an element are
 taken into account:
 
 | Entry in DCIDE | Use |
@@ -88,4 +89,33 @@ MultiStateSystems.get_std
 
 ```@docs
 MultiStateSystems.extend_json!
+```
+
+## Assessment with JSON files
+
+`dcide_availability` reads a design and writes it back with the results, using plain JSON
+only. Hence, another program can show the results, or call the package as a service. The
+package does not come with reliability data:
+
+```@example dcide
+qty(value, unit) = Dict("value" => value, "unit" => unit)
+data = Dict(
+    "components" => Dict(
+        "drive"  => Dict("failureRate" => qty(0.05, "1/yr"), "repairTime" => qty(5, "h")),
+        "busbar" => Dict("failureRate" => qty(0.02, "1/yr"), "repairTime" => qty(10, "h"))),
+    "defaults"   => Dict("converter" => "drive", "bus" => "busbar"))
+
+design = JSON.parsefile(joinpath(BASE_DIR, "examples/dcide/data/test.json"))
+for element in design["componentInstances"]
+    if element["componentType"] == "motor"
+        element["configuration"]["ports"][1]["power"]["value"] = 30e3
+    end
+end
+
+res = dcide_availability(design, data = data)
+print(JSON.json(res["system"]))
+```
+
+```@docs
+dcide_availability
 ```

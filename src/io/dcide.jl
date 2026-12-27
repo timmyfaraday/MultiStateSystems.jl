@@ -10,13 +10,15 @@
 # v0.3.0 - init                                                                #
 # v0.4.0 - nodes follow from the ports, errors for unsupported components      #
 # v0.4.1 - parallel units, flow direction, ratings, demand of the loads        #
+# v0.5.0 - roles of the component types                                        #
 ################################################################################
 
 # constants ####################################################################
-const dcide_bus_types = ("bus", "panel")
-const dcide_cmp_types = ("switch", "protection", "converter", "transformer")
-const dcide_src_types = ("utility", "battery", "PV")
-const dcide_usr_types = ("motor",)
+"The role of each component type of DCIDE in the network."
+const dcide_roles = Dict{String,Symbol}(
+    "utility" => :source, "battery" => :source, "PV" => :source, "motor" => :load,
+    "bus" => :bus, "panel" => :bus, "switch" => :component, "protection" => :component,
+    "converter" => :component, "transformer" => :component)
 
 # functions ####################################################################
 ## state-transition diagram
@@ -65,13 +67,10 @@ end
     dcide_power(element)
 
 The rated power of a single unit of a DCIDE element, i.e., the smallest rated power
-of its ports. The power is unlimited if it is not given, and for buses and panels:
-the powers at their ports are not a rating of the busbar.
+of its ports. The power is unlimited if it is not given.
 """
-function dcide_power(element)
-    field(element, "componentType") in dcide_bus_types && return Inf * u"W"
-    return minimum(port.power for port in dcide_ports(element); init = Inf * u"W")
-end
+dcide_power(element) =
+    minimum(port.power for port in dcide_ports(element); init = Inf * u"W")
 
 """
     dcide_units(element)
@@ -159,9 +158,36 @@ end
 
 ## network
 """
-    build_network(json::AbstractDict)
+    check_design(json::AbstractDict, roles::AbstractDict)
 
-The network of a DCIDE design. The behavior of its elements is not solved yet.
+Throws an `ArgumentError` if the `json` is not a DCIDE design, if it has components of
+a type without a role, or if a cable is not connected at both ends.
+"""
+function check_design(json::AbstractDict, roles::AbstractDict)
+    all(key -> field(json, key) isa AbstractVector, ("componentInstances", "connections")) ||
+        throw(ArgumentError("a DCIDE design needs the lists `componentInstances` and " *
+                            "`connections`"))
+    wrong = setdiff(values(roles), (:source, :load, :bus, :component))
+    isempty(wrong) || throw(ArgumentError(
+        "unknown role $(join(wrong, ", ")), choose from source, load, bus, component"))
+    types = unique(element["componentType"] for element in json["componentInstances"])
+    other = sort!([type for type in types if !haskey(roles, type)])
+    isempty(other) || throw(ArgumentError(
+        "the DCIDE component type $(join(other, ", ")) is not supported, give its role"))
+    ids   = Set(element["id"] for element in json["componentInstances"])
+    loose = [element["id"] for element in json["connections"]
+                if !all(field(element, side, "componentInstanceId") in ids for side in ("from", "to"))]
+    isempty(loose) || throw(ArgumentError(
+        "the DCIDE connection $(join(loose, ", ")) is not connected at both ends"))
+end
+
+"""
+    build_network(json::AbstractDict; roles=dcide_roles, std=get_std)
+
+The network of a DCIDE design. The behavior of its elements is not solved yet. It
+follows from the function `std(element; power)`, see
+[`MultiStateSystems.get_std`](@ref). The `roles` give the role of each component type:
+`:source`, `:load`, `:bus` or `:component`. By default,
 
 - utilities, batteries and PV systems are sources;
 - motors are users, followed by the buses and panels;
@@ -170,7 +196,8 @@ The network of a DCIDE design. The behavior of its elements is not solved yet.
   between their two ports, or at a node if these do not have two ports;
 - connections are components on an edge, i.e., the cables.
 
-A component on an edge transfers in the directions its ports allow, a cable in the
+The output of a bus or panel is not limited, as the powers at its ports are not a
+rating of the busbar. A component on an edge transfers in the directions its ports allow, a cable in the
 directions the ports at its ends allow. Parallel units of a source or a component are
 independent of each other. The parallel conductors of a cable are a single element.
 
@@ -182,15 +209,16 @@ if there are too many loads with a different demand.
 Each element has the position `:id` in the DCIDE design, its `:name` and its `:type`
 as properties. A motor has its `:demand` as well, if it is known.
 """
-function build_network(json::AbstractDict)
+function build_network(json::AbstractDict; roles::AbstractDict=dcide_roles, std=get_std)
+    check_design(json, roles)
     ntw = Network()
 
     # each port has its own node, except for the ports of a bus or panel
     node, ports, N = Dict{String,Vector{Int}}(), Dict{String,Vector}(), 0
     for element in json["componentInstances"]
-        type, id  = element["componentType"], element["id"]
+        role, id  = roles[element["componentType"]], element["id"]
         ports[id] = dcide_ports(element)
-        n         = type in dcide_cmp_types && length(ports[id]) == 2 ? 2 : 1
+        n         = role == :component && length(ports[id]) == 2 ? 2 : 1
         node[id]  = collect(N .+ (1:n))
         N += n
     end
@@ -216,28 +244,28 @@ function build_network(json::AbstractDict)
     for (id, element) in enumerate(json["componentInstances"])
         type, nodes, prts = element["componentType"], node[element["id"]], ports[element["id"]]
         prop, units = (id = id, name = element["id"], type = type), dcide_units(element)
-        if type in dcide_src_types
+        role, power = roles[type], dcide_power(element)
+        if role == :source
             # a source which only takes power, e.g., a charging battery, has no output
-            std = can_flow(prts, 1, :out) ? get_std(element) : get_std(element, power = 0.0u"W")
-            for _ in 1:units add_source!(ntw; node = only(nodes), std = std, prop...) end
-        elseif type in dcide_usr_types
+            can_flow(prts, 1, :out) || (power = 0.0u"W")
+            behavior = std(element; power = power)
+            for _ in 1:units add_source!(ntw; node = only(nodes), std = behavior, prop...) end
+        elseif role == :load
             demand = dcide_demand(element)
             push!(loads, PropDict(:node => only(nodes), pairs(prop)...))
             isnothing(demand) || (loads[end][:demand] = demand)
-        elseif type in dcide_cmp_types && length(nodes) == 2
+        elseif length(nodes) == 2
             add_edge!(Tuple(nodes),
                       can_flow(prts, 1, :in) && can_flow(prts, 2, :out),
                       can_flow(prts, 2, :in) && can_flow(prts, 1, :out);
-                      units = units, std = get_std(element), prop...)
-        elseif type in dcide_cmp_types || type in dcide_bus_types
+                      units = units, std = std(element; power = power), prop...)
+        else
             units == 1 || throw(ArgumentError(
                 "the DCIDE element $(dcide_name(element)) has $units parallel units, " *
                 "this is not supported for a $type without two ports"))
-            add_component!(ntw; node = only(nodes), std = get_std(element), prop...)
-            type in dcide_bus_types &&
-                push!(users, PropDict(:node => only(nodes), pairs(prop)...))
-        else
-            throw(ArgumentError("the DCIDE component type $type is not supported"))
+            role == :bus && (power = Inf * u"W")
+            add_component!(ntw; node = only(nodes), std = std(element; power = power), prop...)
+            role == :bus && push!(users, PropDict(:node => only(nodes), pairs(prop)...))
         end
     end
     for usr in Iterators.flatten((loads, users)) add_user!(ntw; usr...) end
@@ -246,7 +274,8 @@ function build_network(json::AbstractDict)
         fr, to = element["from"], element["to"]
         add_edge!((terminal(fr), terminal(to)), flow(fr, :out) && flow(to, :in),
                                                 flow(to, :out) && flow(fr, :in);
-                  std = get_std(element), id = id, name = element["id"], type = "cable")
+                  std = std(element; power = dcide_power(element)),
+                  id = id, name = element["id"], type = "cable")
     end
 
     # the design as a whole, i.e., a node which is fed by all loads
