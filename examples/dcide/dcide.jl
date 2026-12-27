@@ -15,6 +15,7 @@
 ################################################################################
 # Changelog:                                                                   #
 # v0.4.0 - init                                                                #
+# v0.4.1 - availability for the demand of the motors                           #
 ################################################################################
 
 using AdditionalUnits, JSON, MultiStateSystems, Printf, Unitful
@@ -41,6 +42,13 @@ for element in json["componentInstances"]
     element["specifications"]["availability"] = availability[element["designator"]]
 end
 
+# DEMAND #######################################################################
+# the design does not give the power of its motors
+for element in json["componentInstances"]
+    element["componentType"] == "motor" || continue
+    element["configuration"]["ports"][1]["power"]["value"] = 30e3               # W
+end
+
 # RESULTS ######################################################################
 solve!(json)
 
@@ -51,3 +59,13 @@ for element in json["componentInstances"]
             println("  ", rpad(val, 12), @sprintf("%.8f", prb))
     end end
 end
+
+function show_results(name, res)
+    println(rpad(name, 8), rpad(res["demand"], 14), @sprintf("%.6f", res["availability"]),
+            "       ", @sprintf("%.3f", ustrip(u"MWh", res["EENS"])))
+end
+println("\nload    demand        availability   EENS [MWh/yr]")
+for element in json["componentInstances"]
+    element["componentType"] == "motor" && show_results(element["designator"], element)
+end
+show_results("all", json["system"])
