@@ -108,6 +108,21 @@ function dcide_demand(element)
 end
 
 """
+    is_tractable(demand)
+
+Whether the output towards all loads together can be determined: the number of its
+values, i.e., the sums of any selection of the demands, needs to be limited.
+"""
+function is_tractable(demand; limit = 20_000)
+    sums = Set(0.0)
+    for d in demand
+        union!(sums, [round(s + ustrip(u"W", d), digits=3) for s in sums])
+        length(sums) > limit && return false
+    end
+    return true
+end
+
+"""
     get_std(element)
 
 The state-transition diagram of a single unit of a DCIDE element, i.e., an entry of
@@ -161,7 +176,8 @@ independent of each other. The parallel conductors of a cable are a single eleme
 
 If the demand of each motor is known, the last user is the design as a whole, with
 type `"system"`. It receives the power of all motors together, up to the demand of
-each, and hence accounts for the capacity they share.
+each, and hence accounts for the capacity they share. It is left out, with a warning,
+if there are too many loads with a different demand.
 
 Each element has the position `:id` in the DCIDE design, its `:name` and its `:type`
 as properties. A motor has its `:demand` as well, if it is known.
@@ -234,7 +250,11 @@ function build_network(json::AbstractDict)
     end
 
     # the design as a whole, i.e., a node which is fed by all loads
-    if !isempty(loads) && all(haskey(load, :demand) for load in loads)
+    known    = !isempty(loads) && all(haskey(load, :demand) for load in loads)
+    feasible = known && is_tractable(load[:demand] for load in loads)
+    known && !feasible && @warn "there are too many loads with a different demand to " *
+                                "evaluate the DCIDE design as a whole"
+    if feasible
         for load in loads
             add_component!(ntw; edge = (load[:node], N + 1), type = "demand",
                                 std = solvedSTD(prob = [1.0], power = [load[:demand]]))

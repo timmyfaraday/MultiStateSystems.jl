@@ -8,6 +8,7 @@
 ################################################################################
 # Changelog:                                                                   #
 # v0.4.0 - init, replaces the path-based reduction of v0.3                     #
+# v0.4.1 - no arcs which lead back to a vertex on every path                   #
 ################################################################################
 
 # The structure function gives the output towards a user for given states of the
@@ -103,12 +104,32 @@ function reach(arcs, v::Int)
     return found
 end
 
-"Remove all arcs which cannot contribute to a flow from `s` to `t`."
+"""
+    prune(arcs::Vector{Arc}, s::Int, t::Int)
+
+Remove all arcs which cannot contribute to a flow from `s` to `t`.
+
+A flow consists of paths which visit each vertex once. Hence, an arc does not
+contribute either if its first vertex can only be reached through its second one, or
+if its second vertex can only reach `t` through its first one, e.g., the way back
+from a feeder to the busbar it is fed from.
+"""
 function prune(arcs::Vector{Arc}, s::Int, t::Int)
-    arcs = Arc[arc for arc in arcs if arc[2] != s && arc[1] != t && arc[1] != arc[2]]
-    fr_s = reach([(fr, to) for (fr, to, _) in arcs], s)
-    to_t = reach([(to, fr) for (fr, to, _) in arcs], t)
-    return Arc[arc for arc in arcs if arc[1] in fr_s && arc[2] in to_t]
+    while true
+        N    = length(arcs)
+        arcs = Arc[arc for arc in arcs if arc[2] != s && arc[1] != t && arc[1] != arc[2]]
+        fr_s = reach([(fr, to) for (fr, to, _) in arcs], s)
+        to_t = reach([(to, fr) for (fr, to, _) in arcs], t)
+        arcs = Arc[arc for arc in arcs if arc[1] in fr_s && arc[2] in to_t]
+
+        # the vertices which can be reached from `s`, or can reach `t`, without `v`
+        without = Dict(v => (reach([(fr, to) for (fr, to, _) in arcs if fr != v && to != v], s),
+                             reach([(to, fr) for (fr, to, _) in arcs if fr != v && to != v], t))
+                            for v in union(first.(arcs), getindex.(arcs, 2)))
+        arcs = Arc[arc for arc in arcs if arc[1] in without[arc[2]][1] &&
+                                          arc[2] in without[arc[1]][2]]
+        length(arcs) == N && return arcs
+    end
 end
 
 "Replace all arcs between the same vertices by a single one."

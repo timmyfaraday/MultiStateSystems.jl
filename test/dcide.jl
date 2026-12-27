@@ -85,7 +85,7 @@
         ports = [Dict{String,Any}("DC" => Dict("power" =>
                     Dict("nom" => isnothing(P) ? nothing : 1000P))) for _ in dirs]
         confs = [Dict{String,Any}("voltageType" => "DC", "powerFlowDirection" => dir,
-                    "power" => Dict("value" => isnothing(set) ? nothing : 1000set)) for dir in dirs]
+                    "power" => Dict{String,Any}("value" => isnothing(set) ? nothing : 1000set)) for dir in dirs]
         specs = Dict{String,Any}("electrical" => Dict("ports" => ports))
         isnothing(A) || (specs["availability"] = Dict(:A => A))
         return Dict{String,Any}("id" => id, "designator" => id, "componentType" => type,
@@ -195,6 +195,21 @@
         @test json["system"]["demand"] ≈ 80.0u"kW"
         @test json["system"]["availability"] ≈ 0.81
         @test json["system"]["EENS"] ≈ (0.18 * 40 + 0.01 * 80) * 8.76u"MWh"
+        # many feeders on the same busbar, the paths back to it are not a mesh
+        ids   = 1:20
+        many  = design(vcat(element("grid", "utility"),
+                            element("bus", "bus", dirs = fill("bidirectional", 2)),
+                            [element("conv$n-", "converter", A = 0.99) for n in ids],
+                            [element("load$n-", "motor", P = 10) for n in ids]),
+                       vcat(("grid0", "bus0"), [("bus1", "conv$n-0") for n in ids],
+                            [("conv$n-1", "load$n-0") for n in ids]))
+        @test solve!(many)["system"]["availability"] ≈ 0.99^20
+        # too many different demands
+        for n in ids
+            result(many, "load$n-")["configuration"]["ports"][1]["power"]["value"] = 2.0^n
+        end
+        @test_logs (:warn, r"too many loads") solve!(many)
+        @test !haskey(many, "system") && result(many, "load3-")["availability"] ≈ 0.99
         # solved once more, with a load of an unknown demand
         json["componentInstances"][4] = element("loada", "motor")
         @test !haskey(solve!(json), "system")
