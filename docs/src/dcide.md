@@ -23,6 +23,28 @@ motor = only(c for c in json["componentInstances"] if c["designator"] == "M-2")
 [motor["ugf"].val motor["ugf"].prb]
 ```
 
+The design does not give the power of its motors, hence `"availability"` is the
+probability that there is any output. With a demand, it is the probability that this
+demand is served, and the expected energy not served is known as well:
+
+```@example dcide
+for element in json["componentInstances"]
+    if element["componentType"] == "motor"
+        element["configuration"]["ports"][1]["power"]["value"] = 30e3
+    end
+end
+
+solve!(json)
+motor["demand"], motor["availability"], motor["EENS"]
+```
+
+Each load is evaluated as if it is the only one. The entry `"system"` has the results
+for all loads together, i.e., the probability that these are served at the same time:
+
+```@example dcide
+json["system"]["demand"], json["system"]["availability"], json["system"]["EENS"]
+```
+
 ```@docs
 solve!(json::AbstractDict, cls::MultiStateSystems.AbstractStochasticProcess=SteadyStateProcess(); kwargs...)
 ```
@@ -36,7 +58,25 @@ solve!(json::AbstractDict, cls::MultiStateSystems.AbstractStochasticProcess=Stea
 | component at a node, and user | `bus`, `panel` |
 | user | `motor` |
 
-Any other type results in an `ArgumentError`.
+Any other type results in an `ArgumentError`. The following entries of an element are
+taken into account:
+
+| Entry in DCIDE | Use |
+|:---------------|:----|
+| `powerFlowDirection` of a port | a component only transfers in the directions its ports allow, a cable in those the ports at its ends allow |
+| rated `power` of a port, for its `voltageType` | the output is limited to the smallest rating, also without reliability data; the maximum is used if there is no nominal power |
+| `multiple` | independent parallel units, each with the full rated power; the parallel conductors of a cable are a single element |
+| `power` in the configuration of a motor | the demand, by default its rated power |
+
+!!! note
+    A battery and a PV system are sources which can supply their rated power at all
+    times: the state of charge and the irradiance are not taken into account. A fault
+    does not affect the elements next to it, i.e., protection is assumed to be perfect.
+
+```@docs
+MultiStateSystems.build_network
+MultiStateSystems.dcide_power
+```
 
 ## Availability
 
