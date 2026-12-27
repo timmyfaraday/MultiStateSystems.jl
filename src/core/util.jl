@@ -8,109 +8,107 @@
 ################################################################################
 # Changelog:                                                                   #
 # v0.3.0 - init                                                                #
+# v0.4.0 - checked named arguments, tolerant state merging, no type piracy     #
 ################################################################################
 
-# functions ####################################################################
-## arrays
-has_subvector(vec::Vector, sub::Vector) = 
-  any([sub == vec[i:(i+length(sub)-1)] for i=1:(length(vec)-length(sub)+1)])
-""
-function reduce(Val::Vector, Prb::Vector)
-    idx = sortperm(Val)
-    sPrb, sVal = Prb[idx], Val[idx]
-    val = unique(sVal)
-    prb = [sum(sPrb[sorted_range(sVal,nv)]) for nv in val]
-
-    return val, prb
-end
-""
-function reduce(Val::Array, Prb::Vector)
-    idx = sortperm(collect(eachrow(Val)))
-    sVal, sPrb = Val[idx,:], Prb[idx]
-    val = unique(sVal, dims=1)
-    cVal = collect(eachrow(sVal))
-    prb = [sum(sPrb[sorted_range(cVal,nv)]) for nv in eachrow(val)]
-
-    return val, prb
-end
-
-## dependence
-set_eval_dep!(prop_dict::PropDict, ni::Int, eval_dep_ids) =
-    if haskey(prop_dict, :eval_dep)
-        prop_dict[:eval_dep_ids] = eval_dep_ids
-        prop_dict[:eval_dep_id] = ni == 1 ? false : true ;
-    end
-
-## dst
+# named arguments ##############################################################
 """
-    eval_param(ω::Number, t::Number)
-    eval_param(ω::Function, t::Number)
+    is_single(key::Symbol, value)
 
-Evaluate a distribution parameter `ω` at time `t`. 
+Whether the `value` of the named argument `key` holds for all items, rather than
+being an array with a specific value for each item. A vector of symbols passed as
+the indices `ind` holds for all users.
+"""
+is_single(key::Symbol, value) = !(value isa AbstractVecOrMat)
+is_single(key::Symbol, value::AbstractVector{Symbol}) = key == :ind
 
-For numeric parameters, returns the parameter value unchanged.
-For function parameters, evaluates the function at time `t` and ensures dimensionless result.
+"""
+    item_indices(kwargs)
 
-# Arguments
-- `ω::Number`: Numeric parameter value
-- `ω::Function`: Time-dependent parameter function
-- `t::Number`: Time at which to evaluate (for function parameters)
+The indices of the items described by the named arguments `kwargs`, throws an
+`ArgumentError` if the arrays do not share the same size.
+"""
+function item_indices(kwargs)
+    arrays = [key => value for (key, value) in pairs(kwargs) if !is_single(key, value)]
+    isempty(arrays) && return CartesianIndices((1,))
+    allequal(size(value) for (_, value) in arrays) ||
+        throw(ArgumentError("the array arguments need to have the same size, got " *
+            join(("$key: $(join(size(value), "×"))" for (key, value) in arrays), ", ")))
+    return CartesianIndices(last(first(arrays)))
+end
 
-# Returns
-- For numeric `ω`: returns `ω` unchanged
-- For function `ω`: returns `ω(t)` converted to dimensionless units
+"""
+    item(kwargs, id; excl=())
 
-# Examples
-```julia
-# Numeric parameter
-ω_const = 0.95
-result = eval_param(ω_const, 10.0)  # Returns 0.95
+The named arguments of the item with index `id`, except for those in `excl`.
+"""
+item(kwargs, id; excl=()) =
+    PropDict(key => is_single(key, value) ? value : value[id]
+                for (key, value) in pairs(kwargs) if !(key in excl))
 
-# Function parameter  
-ω_func = t -> 0.9 + 0.05 * exp(-t/100)
-result = eval_param(ω_func, 10.0)   # Returns ω_func(10.0) in dimensionless units
+# weights ######################################################################
+"""
+    eval_param(ω, t::Number)
+
+Evaluate the parameter `ω`, i.e., a number or a function of time, at time `t`.
+
+# Example
+```julia-repl
+julia> MultiStateSystems.eval_param(0.95, 10.0u"hr")
+0.95
+
+julia> MultiStateSystems.eval_param(t -> 0.9 + 0.01u"1/hr" * t, 5.0u"hr")
+0.95
 ```
 """
-eval_param(ω::Number,t::Number) = ω
-eval_param(ω::Function,t::Number) = ω(t) |> u"s/s" 
+eval_param(ω::Number, t::Number) = ω
+eval_param(ω::Function, t::Number) = _UF.uconvert(_UF.NoUnits, ω(t))
 
-## integral 
-weights(N::Int, p::Int) = p == 1 || p == N ? 0.5 : 1.0 ;
+# state-space reduction ########################################################
+"""
+    merge_states(val::AbstractVector, prb::AbstractVector)
 
-## kwargs
-indices_of(kwargs::Iterators.Pairs) =
-    CartesianIndices(kwargs[findfirst(x->!isa(x,Single),values(kwargs))])
-isa_svr(kwargs::Iterators.Pairs) =
-    prod([isa(nv,Single) || isa(nv,Vector) || isa(nv,UnitRange)
-        for nv in values(kwargs)])
-isa_sm(kwargs::Iterators.Pairs) =
-    prod([isa(nv,Single) || isa(nv,Matrix) for nv in values(kwargs)])
-reduce(kwargs::Iterators.Pairs, nc; excl=[]) =
-    PropDict(key => isa(value,Single) ? value : value[nc] for (key,value) in kwargs
-                                                          if !in(key,excl))
-""
-function equal_size(kwargs::Iterators.Pairs)
-    values_length = [size(value) for value in values(kwargs)
-                                 if !isa(value,Single)]
-    empty = isempty(values_length)
-    equal = all(x->x==first(values_length),values_length)
-    
-    empty || equal || return false
+Sort the states by value and merge those with the same value, adding up their
+probabilities. Values which only differ by rounding, i.e., by less than 1e-10 of
+the largest finite value, are the same value. The probabilities can be numbers
+or time series, the values can be numbers or tuples of numbers.
+"""
+function merge_states(val::AbstractVector, prb::AbstractVector)
+    length(val) == length(prb) || throw(DimensionMismatch(
+        "got $(length(val)) values and $(length(prb)) probabilities"))
+    isempty(val) && return collect(val), collect(prb)
+
+    atol = 1e-10 * largest(val)
+    idx  = sortperm(val)
+    mval, mprb = [val[idx[1]]], eltype(prb)[prb[idx[1]]]
+    for ni in Iterators.drop(idx, 1)
+        # rounding can separate equal tuples, hence all candidates are checked
+        id = findlast_same(mval, val[ni], atol)
+        if isnothing(id)
+            push!(mval, val[ni])
+            push!(mprb, prb[ni])
+        else
+            mprb[id] = mprb[id] .+ prb[ni]
+        end
+    end
+
+    return mval, mprb
 end
-""
-function test(kwargs::Iterators.Pairs)
-    (isa_svr(kwargs) || isa_sm(kwargs)) || return false
-    equal_size(kwargs) || return false
+
+largest(val::AbstractVector{<:Number}) =
+    maximum(abs(v) for v in val if isfinite(v); init=zero(float(first(val))))
+largest(val::AbstractVector{<:Tuple}) = maximum(largest(collect(v)) for v in val)
+
+same(a::Number, b::Number, atol) = isequal(a, b) || abs(a - b) <= atol
+same(a::Tuple, b::Tuple, atol) = all(same(x, y, atol) for (x, y) in zip(a, b))
+
+findlast_same(mval::Vector{<:Number}, v, atol) =
+    same(mval[end], v, atol) ? length(mval) : nothing
+function findlast_same(mval::Vector{<:Tuple}, v, atol)
+    for id in reverse(eachindex(mval))
+        same(mval[id], v, atol) && return id
+        # the first entries are sorted
+        first(mval[id]) < first(v) - atol && return nothing
+    end
+    return nothing
 end
-
-## linear algebra
-_LA.:\(A::Matrix{<:Number}, b::Vector{<:Number}) = (ustrip.(A) \ ustrip(b)) * (elunit(b) / elunit(A))
-
-## range
-sorted_range(sVal,nv) = searchsortedfirst(sVal,nv):searchsortedlast(sVal,nv)
-
-## units
-elunit(A::Matrix{U}) where U = _UF.unit(U)
-elunit(b::Vector{U}) where U = _UF.unit(U)
-Base.log(a::Quantity{T,D,U}) where T <: Real where D where U = log(a.val)unit(a)
-Base.exp(a::Quantity{T,D,U}) where T <: Real where D where U = exp(a.val)unit(a)

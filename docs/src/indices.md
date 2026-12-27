@@ -2,21 +2,20 @@
 
 ## Introduction
 
-Indices attempt to quantitatively assess the reliability of a system using a single numerical value. 
+An index expresses the reliability towards a user in a single number. An index is either
+requested for a user, e.g., `add_user!(ntw, node = 1, ind = [:EENS, :GRA])`, and found as
+a property of that user once the network is solved, or determined afterwards by the
+functions on this page.
 
-## Expected Energy Not Served (EENS) [MWh]
-
-This is the amount of electricity demand of a user, measured in MWh, that is
-expected not to be met in a given year. 
+## Expected energy not served
 
 ```@docs
-MultiStateSystems.EENS(usr::MultiStateSystems.PropDict)
+EENS
 ```
 
-## Generation Ratio Availability (GRA) [-]
-
-This is the probability of at least transferring a specific percentage of the generation to a user through the network.
+## Generation ratio availability
 
 ```@docs
-MultiStateSystems.GRA(usr::MultiStateSystems.PropDict)
+GRA
+GRO
 ```

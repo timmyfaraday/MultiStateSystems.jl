@@ -34,13 +34,13 @@
         # quantile functions
         # https://keisan.casio.com/menu/system/000000000540 
         @test isapprox(_MSS.quantile(dst,0.4),5.1082562376u"hr",atol=1e-10u"hr")
-        @test _MSS.quantile(dst,0.8) == _MSS.cquantile(dst,0.2)
+        @test _MSS.quantile(dst,0.8) ≈ _MSS.cquantile(dst,0.2)
 
         # density functions
         # https://keisan.casio.com/menu/system/000000000540 
         @test isapprox(_MSS.pdf(dst,φ),ω * 0.0740818220u"1/hr",atol=1e-10u"1/hr")
         @test isapprox(_MSS.cdf(dst,φ),ω * 0.2591817793,atol=1e-10)
-        @test _MSS.cdf(dst,φ) == ω - _MSS.ccdf(dst,φ)
+        @test _MSS.cdf(dst,φ) ≈ ω - _MSS.ccdf(dst,φ)
     end
 
     @testset "Weibull" begin
@@ -68,13 +68,13 @@
         # quantile functions
         # https://keisan.casio.com/menu/system/000000000540 
         @test isapprox(_MSS.quantile(dst,0.4),5.9647790998u"hr",atol=1e-10u"hr")
-        @test _MSS.quantile(dst,0.8) == _MSS.cquantile(dst,0.2)
+        @test _MSS.quantile(dst,0.8) ≈ _MSS.cquantile(dst,0.2)
 
         # density functions
         # https://keisan.casio.com/menu/system/000000000540 
         @test isapprox(_MSS.pdf(dst,φ),ω * 0.0735002655u"1/hr",atol=1e-10u"1/hr")
         @test isapprox(_MSS.cdf(dst,φ),ω * 0.1886482463,atol=1e-10)
-        @test _MSS.cdf(dst,φ) == ω - _MSS.ccdf(dst,φ)
+        @test _MSS.cdf(dst,φ) ≈ ω - _MSS.ccdf(dst,φ)
     end
 
     @testset "Normal" begin
@@ -104,7 +104,7 @@
         # quantile functions
         # For Normal(10, 2), quantile at p=0.6: 10 + 2*invnormcdf(0.6) ≈ 10 + 2*0.2533 ≈ 10.5066
         @test isapprox(_MSS.quantile(dst,0.6), 10.5066u"hr", atol=1e-3u"hr")
-        @test _MSS.quantile(dst,0.8) == _MSS.cquantile(dst,0.2)
+        @test _MSS.quantile(dst,0.8) ≈ _MSS.cquantile(dst,0.2)
         @test _MSS.quantile(dst,0.5) == _MSS.median(dst)
 
         # density functions
@@ -112,7 +112,7 @@
         @test isapprox(_MSS.pdf(dst,φ), ω * 0.1209854u"1/hr", atol=1e-6u"1/hr")
         # For Normal(10, 2) at x=12: z=1, cdf = (1 + erf(1/√2))/2 ≈ 0.8413447 
         @test isapprox(_MSS.cdf(dst,φ), ω * 0.8413447, atol=1e-6)
-        @test _MSS.cdf(dst,φ) == ω - _MSS.ccdf(dst,φ)
+        @test _MSS.cdf(dst,φ) ≈ ω - _MSS.ccdf(dst,φ)
     end
 
     @testset "LogNormal" begin
@@ -138,13 +138,57 @@
         # quantile functions
         # https://keisan.casio.com/menu/system/000000000540 
         @test isapprox(_MSS.quantile(dst,0.4),2.5514535699u"hr",atol=1e-10u"hr")
-        @test _MSS.quantile(dst,0.8) == _MSS.cquantile(dst,0.2)
+        @test _MSS.quantile(dst,0.8) ≈ _MSS.cquantile(dst,0.2)
 
         # density functions
         # https://keisan.casio.com/menu/system/000000000540 
         @test isapprox(_MSS.pdf(dst,φ),ω * 0.4921107291u"1/hr",atol=1e-10u"1/hr")
         @test isapprox(_MSS.cdf(dst,φ),ω * 0.6533752704,atol=1e-10)
-        @test _MSS.cdf(dst,φ) == ω - _MSS.ccdf(dst,φ)
+        @test _MSS.cdf(dst,φ) ≈ ω - _MSS.ccdf(dst,φ)
+    end
+
+    @testset "Consistency of $(nameof(typeof(dst)))" for dst in (
+            Exponential(10.0u"hr"), Weibull(10.0u"hr", 0.7), Weibull(10.0u"hr", 3.0),
+            Normal(10.0u"hr", 1.0u"hr"), LogNormal(log(10.0)u"hr", 0.4))
+        lb = dst isa Normal ? 0.0u"hr" : _MSS.minimum(dst)
+        # density, distribution and moments
+        for φ in (2.0u"hr", 10.0u"hr", 0.5u"d")
+            @test quadgk(x -> _MSS.pdf(dst, x), lb, u"hr"(φ))[1] ≈ _MSS.cdf(dst, φ) rtol=1e-6
+        end
+        moment(n) = quadgk(x -> x^n * ustrip(u"hr^-1", _MSS.pdf(dst, x * u"hr")),
+                           ustrip(lb), 10.0, Inf)[1] * u"hr"^n
+        m, m² = moment(1), moment(2)
+        @test _MSS.mean(dst) ≈ m rtol=1e-6
+        @test _MSS.std(dst) ≈ sqrt(m² - m^2) rtol=1e-5
+        # quantiles, also far in the tail
+        for p in (1e-12, 0.01, 0.5, 0.99)
+            @test _MSS.cdf(dst, _MSS.quantile(dst, p)) ≈ p rtol=1e-6
+            @test _MSS.ccdf(dst, _MSS.cquantile(dst, p)) ≈ p rtol=1e-6
+        end
+        # outside of the support
+        if !(dst isa Normal)
+            @test _MSS.pdf(dst, -1.0u"hr") == 0.0u"1/hr"
+            @test _MSS.cdf(dst, -1.0u"hr") == 0.0
+            @test _MSS.ccdf(dst, -1.0u"hr") == 1.0
+        end
+    end
+
+    @testset "Parameters" begin
+        @test LogNormal(log(4.0)u"d", 0.3) == LogNormal(log(4.0)u"d", 0.3u"d")
+        @test _MSS.median(LogNormal(log(4.0)u"d", 0.3)) ≈ 4.0u"d"
+        @test _MSS.cdf(Exponential(1.0u"hr", t -> 0.5 + 0.1u"1/hr" * t), 1.0u"hr", 60.0u"minute") ≈
+                0.6 * (1 - exp(-1))
+        @test_throws ArgumentError Exponential(-1.0u"hr")
+        @test_throws ArgumentError Exponential(1.0u"hr", 1.1)
+        @test_throws ArgumentError Weibull(1.0u"hr", 0.0)
+        @test_throws ArgumentError Normal(1.0u"hr", -1.0u"hr")
+        @test_throws ArgumentError LogNormal(1.0u"hr", 0.0)
+        @test_throws Unitful.DimensionError _MSS.cdf(Exponential(1.0u"hr"), 1.0u"m")
+    end
+
+    @testset "No type piracy" begin
+        @test [2.0 0.0; 0.0 4.0] \ [2.0, 4.0] == [1.0, 1.0]
+        @test_throws Exception log(1.0u"hr")
     end
 
 end

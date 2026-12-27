@@ -8,10 +8,32 @@
 ################################################################################
 # Changelog:                                                                   #
 # v0.3.0 - init                                                                #
+# v0.4.0 - checked elements, order of nested networks                          #
 ################################################################################
 
 # structs ######################################################################
-""
+"""
+    Network()
+
+An empty network, i.e., a directed multigraph with components, sources and users.
+
+Components are placed at a node or on an edge with [`add_components!`](@ref) and
+[`add_bidirectional_components!`](@ref), sources and users at a node with
+[`add_sources!`](@ref) and [`add_users!`](@ref). The generating function of each
+user follows from [`solve!`](@ref).
+
+# Fields
+- `graph`: the directed multigraph,
+- `props`: the properties of the network,
+- `cmp`, `src`, `usr`: the properties of each component, source and user,
+- `clib`, `slib`, `ulib`: the indices of the components, sources and users at a
+  given node or edge.
+
+# Example
+```julia-repl
+julia> ntw = Network()
+```
+"""
 struct Network{I<:Int} <: AbstractNetwork{I}
     graph::_MG.DiMultigraph{I}
 
@@ -27,137 +49,91 @@ struct Network{I<:Int} <: AbstractNetwork{I}
 end
 
 # constructors #################################################################
-################################################################################
-# WARNING:  The empty constructor needs to be last in order to overwrite the   #
-#           empty constructor created by other contructors, see: discourse -   #
-#           keyword argument contructor breaks incomplete constructor.         #                                               #
-################################################################################
-"""
-    Network()
-
-An network constructor.
-
-# Example
-```julia-repl
-julia> ntw = Network()
-```
-"""
-function Network()
-    graph = _MG.DiMultigraph(0)
-
-    props = PropDict(:info => NetworkInfo(),
-                     :msr  => Set{Symbol}())
-    
-    cmp, src, usr = PropDict[], PropDict[], PropDict[]
-
-    clib, slib, ulib = LibDict(), LibDict(), LibDict()
-
-    return Network( graph, 
-                    props, 
-                    cmp, src, usr, 
-                    clib, slib, ulib)
-end
+Network() = Network(_MG.DiMultigraph(0), PropDict(:info => NetworkInfo()),
+                    PropDict[], PropDict[], PropDict[],
+                    LibDict(), LibDict(), LibDict())
 
 # functions ####################################################################
-## ntw
-""
-function ntws(ntw::AbstractNetwork)
-    cntr = 1
-    ntws = Vector{AbstractNetwork}([ntw])
-    while length(ntws) >= cntr
-        push!(ntws,setdiff(get_ntw(ntws[cntr]),ntws)...)
-        cntr += 1
-    end
-    for nn in ntws set_msr!(nn) end
-    if any(x -> get_info(x,:dependent_sources),ntws)
-        ni = findlast(x -> get_info(x,:dependent_sources),ntws)
-        ntws[1].props[:source_ugf] = UGF(ntws[ni].props[:msr],ntws[ni].src[1][:std])
-        for nn in ntws set_info!(nn,:dependent_sources,true) end
-    end
-    return reverse(ntws)
-end
-
 ## graph
-### vertices
 nv(ntw::AbstractNetwork) = _MG.nv(ntw.graph)
-add_vertex!(ntw::AbstractNetwork) = _MG.add_vertex!(ntw.graph)
-add_vertex!(ntw::AbstractNetwork, node::Int) =
-    !has_vertex(ntw,node) ? add_vertices!(ntw,node-nv(ntw)) : ~ ;
-add_vertices!(ntw::AbstractNetwork, n::Int) = _MG.add_vertices!(ntw.graph, n)
-has_vertex(ntw::AbstractNetwork, x...) = _MG.has_vertex(ntw.graph, x...)
-
-### edges
-ne(ntw::AbstractNetwork) = _MG.ne(ntw.graph)
-add_edge!(ntw::AbstractNetwork, x...) = _MG.add_edge!(ntw.graph, x...)
-has_edge(ntw::AbstractNetwork, x...) = _MG.has_edge(ntw.graph, x...)
-mul_edge(ntw::AbstractNetwork,edge::Tuple{Int,Int}) = 
-    _MG.mul(ntw.graph, edge[1], edge[2])
-mul_edge(graph::_MG.DiMultigraph,edge::Tuple{Int,Int}) = 
-    _MG.mul(graph, edge[1], edge[2])
-update_lib!(type::Symbol,array::Array,lib::Dict) =
-    haskey(lib,array[end][type]) ? push!(lib[array[end][type]],length(array)) :
-                                   lib[array[end][type]] = [length(array)] ;
-
-### paths
-has_path(ntw::AbstractNetwork, s_node::Int, u_node::Int) =
-    Graphs.has_path(ntw.graph, s_node, u_node)
-max_paths(graph::_MG.DiMultigraph) = 
-    _MG.nv(graph) + _MG.ne(graph, count_mul = true)
-nodal_paths(graph::_MG.DiMultigraph, s_node::Int, u_node::Int) =
-    sort(Graphs.yen_k_shortest_paths(graph, s_node, u_node, 
-                             Graphs.weights(graph), max_paths(graph)).paths)
-mul_path(graph::_MG.DiMultigraph, npath::Array{Int,1}) =
-    [1:mul_edge(graph,(npath[ni],npath[ni+1])) for ni in 1:length(npath)-1] 
-""
-function paths(ntw::AbstractNetwork, u_node::Int)
-    npaths, cpaths = Vector{Int}[], Vector{Expr}[]
-
-    graph, x_node = get_extended_graph(ntw, u_node)
-    for npath in unique!(nodal_paths(graph, x_node, u_node))
-        for mul in Iterators.product(mul_path(graph,npath)...)
-            cpath = Vector{Expr}()
-            # sources
-            add_src_expr!(cpath, ntw, npath[2], mul[1])
-            # components
-            for nn in 2:length(npath)-1
-                fr, to, ml = npath[nn], npath[nn+1], mul[nn]
-                # fr-node cmp
-                add_cmp_expr!(cpath, ntw, fr)
-                # edge cmp
-                edge = _MG.MultipleEdge(fr, to, ml)
-                add_cmp_expr!(cpath, ntw, edge)
-                # edge = _MG.MultipleEdge(to, fr, ml) # not necessary in a directed graph
-                # add_cmp_expr!(cpath, ntw, edge)
-            end
-            # end-node cmp
-            add_cmp_expr!(cpath, ntw, npath[end])
-            
-            push!(npaths,npath)
-            push!(cpaths,cpath)
-    end end
-    return npaths, cpaths
-end
-
-### extended graph
-function get_extended_graph(ntw::AbstractNetwork, u_node::Int)
-    graph = _MG.copy(ntw.graph)
-    _MG.add_vertex!(graph)
-    
-    for src in ntw.src if has_path(ntw, src[:node], u_node)
-        _MG.add_edge!(graph, _MG.nv(graph), src[:node])
-    end end
-    
-    return graph, _MG.nv(graph)
+ne(ntw::AbstractNetwork) = _MG.ne(ntw.graph, count_mul = true)
+function add_vertex!(ntw::AbstractNetwork, node::Int)
+    node > 0 || throw(ArgumentError("a node needs to be a positive number, got $node"))
+    node > nv(ntw) && _MG.add_vertices!(ntw.graph, node - nv(ntw))
+    return nothing
 end
 
 ## elements
-elements(ntw::AbstractNetwork) = Iterators.flatten((ntw.cmp,ntw.src))
-elm_range(elm::PropDict) = 
-    !get_info(elm,:eval_dep_id) ? length(elm[:ugf].val) : 1 ;
-get_idx(ntw::AbstractNetwork) = [1:elm_range(elm) for elm in elements(ntw)]
-get_idx_itr(ntw::AbstractNetwork) = Iterators.product(get_idx(ntw)...)
-get_val(ntw::AbstractNetwork) = [elm[:ugf].val for elm in elements(ntw)]
-get_prb(ntw::AbstractNetwork) = [elm[:ugf].prb for elm in elements(ntw)
-                                               if  !get_info(elm,:eval_dep_id)]
-get_ntw(ntw::AbstractNetwork) =
-    [elm[:ntw][1] for elm in elements(ntw) if haskey(elm,:ntw)]
+elements(ntw::AbstractNetwork) = Iterators.flatten((ntw.cmp, ntw.src))
+
+"""
+    add_element!(ntw, list, lib, key, kwargs, ids)
+
+Add a component, source or user with the properties `kwargs` to the `list` of the
+network, and its index to `lib[key]`. If the element is evaluation dependent,
+`ids` are the indices of all elements in its group.
+"""
+function add_element!(ntw::AbstractNetwork, list::Vector{PropDict}, lib::LibDict,
+                      key::UIE, kwargs, ids)
+    elm = PropDict(pairs(kwargs)...)
+
+    given = [prop for prop in (:std, :ugf, :ntw) if haskey(elm, prop)]
+    length(given) <= 1 || throw(ArgumentError(
+        "the behavior of an element is given by either `std`, `ugf` or `ntw`, " *
+        "got $(join(given, " and "))"))
+    if haskey(elm, :ntw)
+        elm[:ntw] isa Tuple{AbstractNetwork,Int} || throw(ArgumentError(
+            "the argument `ntw` needs to be a tuple (network, index of its user)"))
+        1 <= elm[:ntw][2] <= nu(elm[:ntw][1]) || throw(ArgumentError(
+            "the network has $(nu(elm[:ntw][1])) users, got user $(elm[:ntw][2])"))
+    end
+
+    eval_dep = get(elm, :eval_dep, false)
+    elm[:info] = ElementInfo(eval_dep = eval_dep)
+    if eval_dep elm[:eval_dep_ids] = isnothing(ids) ? [length(list) + 1] : ids end
+
+    push!(list, elm)
+    push!(get!(lib, key, Int[]), length(list))
+    set_info!(ntw, :solved, false)
+
+    return true
+end
+
+"""
+    group_ids(list, kwargs, N::Int)
+
+The indices of the next `N` elements of the `list` if these are evaluation
+dependent, `nothing` otherwise.
+"""
+group_ids(list::Vector{PropDict}, kwargs, N::Int) =
+    get(kwargs, :eval_dep, false) == true ? collect(length(list) .+ (1:N)) : nothing
+
+## sub-networks
+"""
+    subnetworks(ntw::MultiStateSystems.AbstractNetwork)
+
+All networks on which `ntw` depends and `ntw` itself, in the order in which these
+have to be solved.
+"""
+function subnetworks(ntw::AbstractNetwork)
+    list, open = AbstractNetwork[], AbstractNetwork[]
+    function visit(nn)
+        any(x -> x === nn, list) && return
+        any(x -> x === nn, open) &&
+            throw(ArgumentError("a network cannot be an element of itself"))
+        push!(open, nn)
+        for elm in elements(nn) if haskey(elm, :ntw) visit(elm[:ntw][1]) end end
+        pop!(open)
+        push!(list, nn)
+    end
+    visit(ntw)
+    return list
+end
+
+## show
+function Base.show(io::IO, ntw::Network)
+    status = get_info(ntw, :solved) ? "solved" : "unsolved"
+    print(io, "Network($(nv(ntw)) nodes, $(nc(ntw)) components, $(ns(ntw)) sources, ",
+              "$(nu(ntw)) users, $status)")
+end
+Base.show(io::IO, ::MIME"text/plain", ntw::Network) = show(io, ntw)

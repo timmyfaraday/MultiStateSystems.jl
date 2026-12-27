@@ -47,4 +47,20 @@
 
         @test isapprox(_MSM.uncertainty(sum(prb)), 0.0, atol=1e-6)
     end
+
+    @testset "Recurrent states" begin
+        # state 1 is left for good, rates without unit
+        std = STD()
+        add_states!(std, power = [2.0u"MW", 1.0u"MW", 0.0u"MW"])
+        add_transitions!(std, states = [(1,2), (2,3), (3,2)], rate = [0.1, 1e-14, 1.0])
+        solve!(std, SteadyStateProcess())
+        prb = _MSS.get_sprop(std, :prob)
+        @test prb[1] == 0.0
+        @test prb[3] ≈ 1e-14 rtol=1e-12
+        # no unique steady state
+        std = STD()
+        add_states!(std, power = [2.0u"MW", 1.0u"MW", 0.0u"MW"])
+        add_transitions!(std, states = [(1,2), (1,3)], rate = [0.1, 0.1])
+        @test_throws ArgumentError solve!(std, SteadyStateProcess())
+    end
 end

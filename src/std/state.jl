@@ -8,80 +8,78 @@
 ################################################################################
 # Changelog:                                                                   #
 # v0.3.0 - init                                                                #
+# v0.4.0 - errors instead of a silent false, add_state! sets the measure       #
 ################################################################################
 
 # functions ####################################################################
 ## general
 ns(std::AbstractSTD) = Graphs.nv(std.graph)
 states(std::AbstractSTD) = Graphs.vertices(std.graph)
-add_vertex!(std::AbstractSTD) = Graphs.add_vertex!(std.graph)
-has_vertex(std::AbstractSTD, x...) = Graphs.has_vertex(std.graph, x...)
 
-props(std::AbstractSTD, s::Int) = get(std.sprops, s, PropDict())
+props(std::AbstractSTD, s::Int) = std.sprops[s]
+has_prop(std::AbstractSTD, s::Int, prop::Symbol) = haskey(props(std, s), prop)
+get_prop(std::AbstractSTD, s::Int, prop::Symbol) = props(std, s)[prop]
 get_sprop(std::AbstractSTD, prop::Symbol) =
-    [get_prop(std, ns, prop) for ns in states(std)]
-get_prop(std::AbstractSTD, ns::Int, prop::Symbol) = props(std, ns)[prop]
-has_prop(std::AbstractSTD, ns::Int, prop::Symbol) = haskey(props(std,ns), prop)
-set_prop!(std::AbstractSTD, ns::Int, prop::Symbol, value::Any) =
-    set_props!(std,ns,Dict{Symbol,Any}(prop => value))
-set_prop!(std::AbstractSTD, states::Base.OneTo{Int}, prop::Symbol, value::Any) =
-    for ns in states set_props!(std,ns,Dict{Symbol,Any}(prop => value[ns])) end
-set_props!(std::AbstractSTD, ns::Int, prop_dict::Dict) =
-    haskey(std.sprops,ns) ? merge!(std.sprops[ns],prop_dict) :
-                            std.sprops[ns] = prop_dict ;
+    [get_prop(std, s, prop) for s in states(std)]
+set_prop!(std::AbstractSTD, s::Int, prop::Symbol, value) =
+    (props(std, s)[prop] = value)
+set_prop!(std::AbstractSTD, sts::AbstractVector{Int}, prop::Symbol, value) =
+    foreach(s -> set_prop!(std, s, prop, value[s]), sts)
 
-## ccdf
-ccdf(std::AbstractSTD, ns::Int, φ::Quantity, t::Quantity) =
-        1.0 - sum(cdf(get_prop(std, Graphs.Edge(ns,nx), :distr), φ, t)
-                for nx in Graphs.outneighbors(std.graph, ns); init = 0.0)
+## measure
+function set_msr!(std::AbstractSTD, kwargs)
+    msr = get_msr(kwargs)
+    isnothing(msr) && return nothing
+    get(std.props, :msr, msr) == msr || throw(ArgumentError(
+        "the state-transition diagram has the measure $(std.props[:msr]), got $msr"))
+    std.props[:msr] = msr
+    return nothing
+end
 
 ## state
 """
     add_state!(std::MultiStateSystems.AbstractSTD; kwargs...)
 
-Adds a single state to the state-transition diagram `std` and fills its
-corresponding `PropDict` with the named arguments `kwargs`.
+Add a single state to the state-transition diagram `std`, with the named
+arguments `kwargs` as its properties.
+
+The properties known to the package are the measure, i.e., `power` or `flow`,
+and the initial probability `init` of the state. Any other property is stored as
+is, e.g., a `name`.
 
 # Example
 ```julia-repl
-julia> stdᵍᵉⁿ = STD()
-julia> add_state!(stdᵍᵉⁿ, name  = "normal operation state",
-                          power = 100u"MW",
-                          init  = 1.0)
+julia> std = STD()
+julia> add_state!(std, name  = "normal operation state",
+                       power = 100.0u"MW",
+                       init  = 1.0)
 ```
 """
 function add_state!(std::AbstractSTD; kwargs...)
-    test(kwargs) || return false
+    set_msr!(std, kwargs)
+    Graphs.add_vertex!(std.graph)
+    std.sprops[ns(std)] = PropDict(kwargs...)
 
-    add_vertex!(std) || return false
-    
-    set_prop!(std, ns(std), :info, StateInfo())
-    set_props!(std, ns(std), Dict(kwargs...))
-    
+    set_info!(std, :solved, false)
     return true
 end
 """
     add_states!(std::MultiStateSystems.AbstractSTD; kwargs...)
 
-Adds multiple states to the state-transition diagram `std` and fills their
-corresponding `PropDict` with the named arguments `kwargs`. Either an uniform
-argument is given which holds for all states or an array is given with the
-specific argument for each state.
+Add multiple states to the state-transition diagram `std`. Each of the named
+arguments `kwargs` is either an array with a specific value for each state, or a
+single value which holds for all states. See [`add_state!`](@ref) for the
+properties known to the package.
 
 # Example
 ```julia-repl
-julia> stdᵍᵉⁿ = STD()
-julia> add_states!(stdᵍᵉⁿ, name  = ["normal operation state","failed state"],
-                           power = [100.0u"MW",0.0u"MW"],
-                           init  = [1.0,0.0],
-                           markovian = true)
+julia> std = STD()
+julia> add_states!(std, name  = ["normal operation state", "failed state"],
+                        power = [100.0u"MW", 0.0u"MW"],
+                        init  = [1.0, 0.0])
 ```
 """
 function add_states!(std::AbstractSTD; kwargs...)
-    test(kwargs) || return false
-
-    has_msr(kwargs) ? set_prop!(std, :msr, get_msr(kwargs)) : ~ ;               
-    for ni in indices_of(kwargs) add_state!(std; reduce(kwargs, ni)...) end
-    
+    for id in item_indices(kwargs) add_state!(std; item(kwargs, id)...) end
     return true
 end

@@ -8,100 +8,98 @@
 ################################################################################
 # Changelog:                                                                   #
 # v0.3.0 - init                                                                #
+# v0.4.0 - algorithm without subtractions, check on a unique steady state      #
 ################################################################################
 
 # types ########################################################################
-## abstract types
 """
-    SteadyStateProcess <: AbstractMarkovProcess
+    SteadyStateProcess()
 
-A steady-state stochastic process type for solving state-transition diagrams
-in their steady-state regime. This assumes the system has reached equilibrium
-and state probabilities are constant over time.
-
-Use this process type when you're interested in the long-term behavior of
-the system rather than its time-dependent evolution.
+The steady state of a Markov process: the state probabilities of a
+state-transition diagram in the long run, when these no longer depend on time.
+All transitions need a constant `rate` or an [`Exponential`](@ref) distribution.
 
 # Example
 ```julia-repl
 julia> std = STD()
-julia> add_states!(std, power = [0u"MW", 100u"MW"], init = [0.0, 1.0])
-julia> add_transitions!(std, rate = [0.01u"1/hr", 0.001u"1/hr"], 
-                            states = [(2,1), (1,2)])
+julia> add_states!(std, power = [100.0u"MW", 0.0u"MW"],
+                        init  = [1.0, 0.0])
+julia> add_transitions!(std, states = [(1,2), (2,1)],
+                             rate   = [0.001u"1/hr", 0.01u"1/hr"])
 julia> solve!(std, SteadyStateProcess())
 ```
 """
-mutable struct SteadyStateProcess <: AbstractMarkovProcess end 
-
-# constants ####################################################################
-## properties
-const steady_state_process_props = [:renewal, :markovian, :steady_state]
+struct SteadyStateProcess <: AbstractMarkovProcess end
 
 # functions ####################################################################
-## parameters 
-""
-function set_markov_chain_matrix!(std::AbstractSTD, cls::SteadyStateProcess)
-    P = zeros(_MSM.Measurement, ns(std), ns(std))
-    for nt in transitions(std)
-        rate = get_prop(std, nt, :rate)
-        P[Graphs.src(nt),Graphs.dst(nt)] = 
-            ifelse(_UF.unit(rate)==_UF.NoUnits, rate, rate * 1.0u"s" |> u"s/s")
+## recurrent states
+"""
+    recurrent_states(std::MultiStateSystems.AbstractSTD)
+
+The states which keep being visited in the long run. Throws an `ArgumentError` if
+the long run depends on the initial state, i.e., if there are several groups of
+states which cannot be left once entered.
+"""
+function recurrent_states(std::AbstractSTD)
+    graph = Graphs.DiGraph(ns(std))
+    for tr in transitions(std)
+        iszero(get_prop(std, tr, :rate)) || Graphs.add_edge!(graph, tr)
     end
-    for ns in 1:ns(std)
-        P[ns,ns] = 1.0 - sum(P[ns,:])
-    end
-    set_prop!(std, :P, ifelse(all(_MSM.uncertainty.(P).== 0.0_UF.unit(first(P))),
-                              _MSM.value.(P),
-                              P))
-end
-""
-function set_parameters!(std::AbstractSTD, cls::SteadyStateProcess)
-    set_rates!(std, cls)
-    set_markov_chain_matrix!(std, cls)
+    classes = Graphs.attracting_components(graph)
+    length(classes) == 1 || throw(ArgumentError(
+        "there is no unique steady state: the process can end up in any of the " *
+        "state groups $(join(classes, ", "))"))
+    return sort(only(classes))
 end
 
 ## stochastic process
 """
-    solve!(std::AbstractSTD, cls::SteadyStateProcess; tsim::Number=1.0u"yr", dt::Number=1.0u"d", tol::Real=1e-8)
+    steady_state(R::Matrix)
 
-Solve a state-transition diagram `std` using the steady-state process `cls`.
-This computes the steady-state probabilities by solving the system of linear
-equations derived from the Markov chain transition matrix.
-
-# Arguments
-- `std::AbstractSTD`: The state-transition diagram to solve
-- `cls::SteadyStateProcess`: The steady-state process instance
-- `tsim::Number`: Simulation time (not used in steady-state, kept for compatibility)
-- `dt::Number`: Time step (not used in steady-state, kept for compatibility)
-- `tol::Real`: Tolerance for numerical computations, defaults to 1e-8
-
-# Example
-```julia-repl
-julia> std = STD()
-julia> add_states!(std, power = [0u"MW", 100u"MW"], init = [0.0, 1.0])
-julia> add_transitions!(std, rate = [0.01u"1/hr", 0.001u"1/hr"], 
-                            states = [(2,1), (1,2)])
-julia> solve!(std, SteadyStateProcess())
-```
+The steady-state probabilities for an irreducible matrix `R` of transition rates,
+using the algorithm of Grassmann, Taksar and Heyman. This is a Gaussian
+elimination without subtractions, so that small probabilities are accurate too.
 """
-function solve!(std::AbstractSTD, cls::SteadyStateProcess;
-                tsim::Number=1.0u"yr", dt::Number=1.0u"d", tol::Real=1e-8)
-    # set the input
-    set_parameters!(std, cls)
-    
-    # get the input
-    t   = [Inf]
-    P   = get_prop(std, :P)
-    Ns  = ns(std)
-    
-    # solve the problem
-    sol = hcat(P .- _LA.I(Ns),ones(Ns))' \ [zeros(Ns)..., 1.0]
-    
-    # set the output
-    set_prop!(std, :cls, cls)
-    set_prop!(std, :time, t)
-    set_prop!(std, states(std), :prob, sol)
-    
-    # set the solved status
-    set_info!(std, :solved, true)
+function steady_state(R::Matrix)
+    A, N = copy(R), size(R, 1)
+    for n in N:-1:2
+        A[1:n-1, n] ./= sum(A[n, 1:n-1])
+        for j in 1:n-1, i in 1:n-1
+            i == j || (A[i, j] += A[i, n] * A[n, j])
+    end end
+
+    p = ones(eltype(A), N)
+    for n in 2:N
+        p[n] = sum(p[i] * A[i, n] for i in 1:n-1)
+    end
+    return p ./ sum(p)
+end
+
+"""
+    solve!(std::MultiStateSystems.AbstractSTD, cls::SteadyStateProcess)
+
+Determine the steady-state probability `:prob` of each state in the
+state-transition diagram `std`, see [`SteadyStateProcess`](@ref).
+
+The solution does not depend on the initial probabilities. It is unique if the
+process cannot end up in more than one group of states, otherwise an
+`ArgumentError` is thrown. States which are left for good have a probability of
+zero. Rates with an uncertainty from Measurements.jl are supported.
+"""
+function solve!(std::AbstractSTD, cls::SteadyStateProcess; kwargs...)
+    ns(std) > 0 || throw(ArgumentError("the state-transition diagram has no states"))
+    set_rates!(std)
+    is_homogeneous(std) || throw(ArgumentError(
+        "a process with time-dependent rates has no steady state"))
+
+    # a steady state only depends on the ratio of the rates
+    idx = recurrent_states(std)
+    u   = nt(std) == 0 ? _UF.NoUnits :
+            _UF.unit(get_prop(std, first(transitions(std)), :rate))
+    sol = steady_state(rate_matrix(std, u, nothing)[idx, idx])
+
+    prob = zeros(eltype(sol), ns(std))
+    prob[idx] = sol
+
+    return set_solution!(std, cls, [Inf]u"yr", prob)
 end

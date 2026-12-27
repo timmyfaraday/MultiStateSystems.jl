@@ -8,282 +8,331 @@
 ################################################################################
 # Changelog:                                                                   #
 # v0.3.0 - init                                                                #
+# v0.4.0 - recursive combination, exact dependent sources, no eval             #
 ################################################################################
 
-# functions ####################################################################
-## probability function
-probability_function(pr::Vector) = 
-    vec([.*(np...) for np in Iterators.product(pr...)])
+# The universal generating operator combines the generating functions of all
+# elements, using the structure function, into the generating function of a user.
+# Calculations are done with plain numbers, i.e., (values, probabilities).
 
-## structure function
-""
-function set_structure_function!(ntw::AbstractNetwork)
-    for u_node in usr_nodes(ntw)
-        expr = user_structure_function(ntw, u_node)
-        for nu in ntw.ulib[u_node] ntw.usr[nu][:str] = :($expr) end
+# structs ######################################################################
+"""
+    ElementStates
+
+The states of all elements in a network.
+
+- `val`: the values of each element, for (type,id),
+- `grp`: the group of each element, for (type,id), i.e., the elements which are in
+  the same state at all times,
+- `prb`: the probabilities of the states of each group.
+"""
+struct ElementStates
+    val::Dict{Tuple{Symbol,Int},Vector}
+    grp::Dict{Tuple{Symbol,Int},Tuple{Symbol,Int}}
+    prb::Dict{Tuple{Symbol,Int},Vector}
+end
+
+const Condition = Dict{Tuple{Symbol,Int},Int}
+
+# universal generating operator ################################################
+## groups
+groups(f::Capacity, sts::ElementStates) = Set([sts.grp[(f.type, f.id)]])
+groups(f::AbstractStructureFunction, sts::ElementStates) = groups(f.args, sts)
+groups(args::Vector, sts::ElementStates) =
+    reduce(union!, (groups(arg, sts) for arg in args); init=Set{Tuple{Symbol,Int}}())
+
+"The groups which are part of more than one argument, and not of the condition."
+function shared_groups(args::Vector, sts::ElementStates, cnd::Condition)
+    once, more = Set{Tuple{Symbol,Int}}(), Set{Tuple{Symbol,Int}}()
+    for arg in args, grp in groups(arg, sts) if !haskey(cnd, grp)
+        grp in once ? push!(more, grp) : push!(once, grp)
+    end end
+    return sort!(collect(more))
+end
+
+## operator
+"""
+    ugo(f::AbstractStructureFunction, sts::ElementStates, cnd::Condition)
+
+The values and probabilities of the structure function `f` for the element states
+`sts`, given that the groups in the condition `cnd` are in a specific state.
+
+The arguments of `f` are independent once the state of all groups they share is
+known. Hence, the arguments are combined one by one for each combination of the
+states of the shared groups, merging equal values after each step.
+"""
+function ugo(f::Capacity, sts::ElementStates, cnd::Condition)
+    val, grp = sts.val[(f.type, f.id)], sts.grp[(f.type, f.id)]
+    haskey(cnd, grp) && return [val[cnd[grp]]], [1.0]
+    return merge_states(val, sts.prb[grp])
+end
+ugo(f::AbstractStructureFunction, sts::ElementStates, cnd::Condition) =
+    ugo(f.args, sts, cnd, ugfs -> combine(f, ugfs))
+function ugo(args::Vector, sts::ElementStates, cnd::Condition, combine::Function)
+    shared = shared_groups(args, sts, cnd)
+    isempty(shared) && return combine([ugo(arg, sts, cnd) for arg in args])
+
+    parts = map(Iterators.product((eachindex(sts.prb[grp]) for grp in shared)...)) do id
+        val, prb = ugo(args, sts, merge(cnd, Condition(zip(shared, id))), combine)
+        p = reduce((a, b) -> a .* b, sts.prb[grp][n] for (grp, n) in zip(shared, id))
+        return val, [p .* q for q in prb]
     end
-end
-""
-function user_structure_function(ntw::AbstractNetwork, u_node::Int)
-    npaths, cpaths = paths(ntw, u_node)
-    cpaths != [[]] || return nothing
-    while length(npaths[1]) ≠ 0
-        has_duplicate_paths(npaths) ? parallel_reduction!(npaths, cpaths) : ~ ;
-        has_unique_sequence(npaths) ? series_reduction!(npaths, cpaths) : ~ ;
-        while has_bridge_sequence(npaths) bridge_reduction!(npaths, cpaths) end
-    end
-    return cpaths[1][1]
+    return merge_states(reduce(vcat, first.(vec(parts))), reduce(vcat, last.(vec(parts))))
 end
 
-### bridge reduction
-delta(arga,argb) = :(-($arga,$argb))
-swapped_paths(npaths) = [(ni,nj) for ni in 1:length(npaths) for nj in ni:length(npaths)
-                                 if is_swapped_path(npaths[ni],npaths[nj])]
-has_bridge_sequence(npaths::Vector{<:Vector}) = !isempty(bridge_sequence(npaths))
-""
-function bridge(paths) 
-    left_path = ser(setdiff(paths[1],paths[4]))
-    right_path = ser(setdiff(paths[4],paths[1]))
-
-    left_bottom = setdiff(paths[1],paths[2])[1]
-    right_bottom = setdiff(paths[4],paths[3])[1]
-
-    temp = setdiff(paths[1],paths[4],[left_bottom])
-    left_top = length(temp) == 1 ? temp[1] : ser(temp) ;
-    temp = setdiff(paths[4],paths[1],[right_bottom])
-    right_top = length(temp) == 1 ? temp[1] : ser(temp) ;
-    
-    bridge_comp = setdiff(paths[2],union(paths[1],paths[4]))[1]
-
-    delta_left = delta(left_top,left_bottom)
-    delta_right = delta(right_top,right_bottom)
-
-    bridge_path = ser([:(abs($delta_left)), :(abs($delta_right)), bridge_comp])
-    cond = :(1 * (_UF.ustrip($delta_left) * _UF.ustrip($delta_right) < 0))
-
-    idx_pre = findfirst(x -> x == temp[1], paths[4])
-    idx_end = findlast(x -> x == right_bottom, paths[4])
-
-    return vcat(paths[4][1:idx_pre-1],
-                par([left_path, right_path, :(*($bridge_path,$cond))]),
-                par([left_bottom,right_bottom]),
-                paths[4][idx_end+1:end])
+## combination of independent arguments
+function combine(op::Function, a::Tuple, b::Tuple)
+    val = [op(x, y) for x in a[1] for y in b[1]]
+    prb = [p .* q for p in a[2] for q in b[2]]
+    return merge_states(val, prb)
 end
-""
-function is_swapped_path(xpath::Vector, ypath::Vector)
-    length(xpath) == length(ypath) || return false 
-    idx = findall(x -> !iszero(x), xpath .- ypath)
-    return  sum(xpath .- ypath) == 0 && 
-            sum(.!iszero.(xpath .- ypath)) == 2 && 
-            diff(idx)[1] in [1,-1] &&
-            sort(xpath[idx]) == sort(ypath[idx])
+combine(f::Sum, ugfs) =
+    isempty(ugfs) ? ([0.0], [1.0]) : reduce((a, b) -> combine(+, a, b), ugfs)
+combine(f::Min, ugfs) = reduce((a, b) -> combine(min, a, b), ugfs)
+function combine(f::MinCut, ugfs)
+    ids = vec(collect(Iterators.product((eachindex(ugf[1]) for ugf in ugfs)...)))
+    val = [minimum(sum(ugfs[n][1][id[n]] for n in cut) for cut in f.cuts) for id in ids]
+    prb = [reduce((a, b) -> a .* b, ugfs[n][2][id[n]] for n in eachindex(ugfs)) for id in ids]
+    return merge_states(val, prb)
 end
-""
-function bridge_sequence(npaths::Vector{<:Vector})
-    !isempty(swapped_paths(npaths)) || return []
-    (ni,nj) = swapped_paths(npaths)[1]
-    long_left_path, long_right_path = npaths[ni], npaths[nj]
-    id = findfirst(x -> !iszero(x), npaths[ni] .- npaths[nj])
-    short_left_path = long_right_path[1:end .!= id]
-    short_right_path = long_left_path[1:end .!= id]
-    short_left_path[1:end .!= id] == short_right_path[1:end .!= id] || return []
-    selected_paths = [short_left_path, long_left_path, long_right_path, short_right_path]
-    idx = [findfirst(x -> x == 1,broadcast(==,Ref(path),npaths)) for path in selected_paths]
-    return idx, short_left_path[1:end .!= id]
+combine_users(ugfs) =
+    foldl((a, b) -> combine((x, y) -> (x..., y), a, b), ugfs[2:end];
+          init=(tuple.(ugfs[1][1]), ugfs[1][2]))
+
+# elements #####################################################################
+"""
+    Block
+
+The joint states of the users `ids` of a network: `val` holds a tuple with the
+output towards each user, `prb` the probability of each state.
+"""
+struct Block
+    ids::Vector{Int}
+    val::Vector
+    prb::Vector
 end
-""
-function bridge_reduction!(npaths::Vector{<:Vector}, cpaths::Vector{<:Vector})
-    idx, npath = bridge_sequence(npaths)
-    # clean-up nodal paths
-    push!(npaths, npath)
-    deleteat!(npaths, sort(idx))
-    # clean-up component paths
-    push!(cpaths, bridge(cpaths[idx]))
-    deleteat!(cpaths, sort(idx))
+const Blocks = IdDict{AbstractNetwork,Vector{Block}}
+
+"The index of the block with user `id`, and the position of this user in the block."
+function find_block(blocks::Vector{Block}, id::Int)
+    n = findfirst(block -> id in block.ids, blocks)
+    return n, findfirst(==(id), blocks[n].ids)
 end
 
-### parallel reduction
-par(args) = :(+($(args...)))
-has_duplicate_paths(paths::Vector{<:Vector}) = 
-    !(length(paths) == length(unique(paths)))
-parallel_combination(paths::Vector{<:Vector}) =
-    [par_seg(unique([paths[np][ni] for np in 1:length(paths)]))
-                                   for ni in 1:length(paths[1])]
-par_seg(segment::Vector) = length(segment) > 1 ? par(segment) : segment[1] ;
-""
-function parallel_reduction!(npaths::Vector{<:Vector}, cpaths::Vector{<:Vector})
-    for unique_npath in unique(npaths)
-        idx = broadcast(==,Ref(unique_npath),npaths)
-        if sum(idx) > 1
-            # clean-up of the component path
-            new_cpath = parallel_combination(cpaths[idx])
-            deleteat!(cpaths,idx)
-            push!(cpaths,new_cpath)
-            # clean-up of the nodal path
-            deleteat!(npaths,idx)
-            push!(npaths,unique_npath)
-end end end
+"The generating function of an element as given by the user of the package."
+own_ugf(msr::Symbol, elm::PropDict) =
+    haskey(elm, :ugf) && !get_info(elm, :derived) ? elm[:ugf] :
+    haskey(elm, :std) ? UGF(msr, elm[:std], rdc=false) : UGF(msr)
 
-### series reduction
-ser(args) = :(min($(args...)))
-has_unique_sequence(npaths::Vector{<:Vector}) = !isempty(unique_sequence(npaths))
-check_sequence(seq::Vector, npath::Vector) =
-    length(seq) <= length(npath) && !has_subvector(npath, seq) && 
-    has_subvector(npath, seq[2:end-1])
-unique_elements(id::Int, idx::Vector, paths::Vector{<:Vector}) =
-    setdiff(paths[id],(paths[ni] for ni in 1:length(paths) if !in(ni,idx))...)
-""
-function unique_sequence(npaths::Vector{<:Vector})
-    length(npaths) > 1 || return [1]
+plain(u, val) = [float(_UF.ustrip(u, v)) for v in val]
 
-    all_seqs, nogo_seqs = [], []
-    for npath in npaths
-        for ni in 1:length(npath)-3+1
-            seq = npath[ni:ni+3-1]
-            push!(all_seqs, seq)
-            if all(x -> has_subvector(x,seq), npaths) push!(nogo_seqs, seq) end ### needs to be improved, once it occurs twice it should be a nogo_seq
-            for xpath in npaths
-                if check_sequence(seq, xpath) push!(nogo_seqs, seq) end
-            end
-        end
-    end
-    seqs = setdiff(all_seqs, nogo_seqs)
-    !isempty(seqs) || return []
-    return [np for (np,npath) in enumerate(npaths)
-               if  has_subvector(npath,combine_seqs(seqs))]
-end
-""
-function combine_seqs(seqs) 
-    while true 
-        new_seqs = []
-        for seq in seqs for alt_seq in seqs 
-            if seq[2:end] == alt_seq[1:end-1]
-                push!(new_seqs,vcat(seq,alt_seq[end]))
-        end end end
-        !isempty(new_seqs) || break
-        seqs = new_seqs
-    end
-    return seqs[1]
-end
-""
-function series_reduction!(npaths::Vector{<:Vector}, cpaths::Vector{<:Vector})
-    path_idx = unique_sequence(npaths)
-    for np in path_idx
-        # clean-up nodal paths
-        idx = findall(in(unique_elements(np, path_idx, npaths)), npaths[np])
-        deleteat!(npaths[np], idx)
-        # clean-up of the component paths
-        idx = findall(in(unique_elements(np, path_idx, cpaths)), cpaths[np])
-        if length(idx) > 1
-            cpaths[np][idx[1]] = ser([cpaths[np][id] for id in idx])
-        end
-        deleteat!(cpaths[np], idx[2:end])
-    end
-end
+"""
+    element_states(ntw, msr, u, blocks, dep)
 
-## solve
-""
-function solve_network!(ntw::AbstractNetwork)
-    set_msr!(ntw)
-    set_ugf!(ntw)
-    set_structure_function!(ntw)
-
-    msr = get_msr(ntw)[1]
-    pr, vl, idx_itr = get_prb(ntw), get_val(ntw), get_idx_itr(ntw)
-    Prb = probability_function(pr)
-
-    skip = Int[]
-    for (nu,usr) in enumerate(ntw.usr) if !in(nu, skip)
-        if get_info(usr,:eval_dep)
-            Val = zeros(Number, length(Prb), length(usr[:eval_dep_ids]))
-            
-            for (nc,nu) in enumerate(usr[:eval_dep_ids])
-                expr = ntw.usr[nu][:str]
-                exrp = quote function structure_function(idx,val) $expr end end
-                eval(exrp)
-
-                for (ni,id) in enumerate(idx_itr) 
-                    Val[ni,nc] = Base.invokelatest(structure_function,id,vl) 
-                end
-            end
-
-            rVal, rPrb = reduce(Val, Prb)
-
-            for (nc,nu) in enumerate(usr[:eval_dep_ids])
-                ntw.usr[nu][:ugf] = UGF(msr, rVal[:,nc], rPrb, rdc=false)
-                ntw.usr[nu][:std] = STD(ntw.usr[nu][:ugf])
-            end
-
-            push!(skip, usr[:eval_dep_ids]...)
+The [`ElementStates`](@ref) of the network `ntw`, for the measure `msr` in the unit
+`u`, given the solution `blocks` of the networks it depends on. If there are
+dependent sources, `dep` is the index of their current state.
+"""
+function element_states(ntw::AbstractNetwork, msr::Symbol, u, blocks::Blocks, dep)
+    sts = ElementStates(Dict(), Dict(), Dict())
+    ref = Dict{Tuple{Symbol,Int},Any}()
+    for (type, list) in ((:cmp, ntw.cmp), (:src, ntw.src)), (id, elm) in enumerate(list)
+        key, grp = (type, id), (type, first(get(elm, :eval_dep_ids, id)))
+        origin = nothing
+        if haskey(elm, :ntw)
+            sub, uid = elm[:ntw]
+            n, col   = find_block(blocks[sub], uid)
+            block    = blocks[sub][n]
+            val, prb = getindex.(block.val, col), block.prb
+            origin   = (objectid(sub), n)
         else
-            Val = zeros(Number, length(Prb))
+            ugf      = own_ugf(msr, elm)
+            val, prb = plain(u, ugf.val), ugf.prb
+            if type == :src && is_dependent(elm) val, prb = val[dep:dep], [1.0] end
+        end
 
-            expr = usr[:str]
-            exrp = quote function structure_function(idx,val) $expr end end
-            eval(exrp)
-
-            for (ni,id) in enumerate(idx_itr) 
-                Val[ni] = Base.invokelatest(structure_function,id,vl) 
-            end
-
-            usr[:ugf] = UGF(msr, Val, Prb)
-            usr[:std] = STD(usr[:ugf])
-    end end end
-    set_info!(ntw, :solved, true)
+        sts.val[key], sts.grp[key] = val, grp
+        if haskey(sts.prb, grp)
+            length(prb) == length(sts.prb[grp]) && isequal(ref[grp], origin) &&
+                all(all(isapprox.(p, q, atol=1e-6)) for (p, q) in zip(prb, sts.prb[grp])) ||
+                throw(ArgumentError(
+                    "evaluation-dependent elements need the same state probabilities. " *
+                    "If these are the users of a network, add these to that network " *
+                    "in one go with `eval_dep = true`"))
+        else
+            sts.prb[grp], ref[grp] = prb, origin
+    end end
+    return sts
 end
+
+# solve ########################################################################
+"""
+    solve_state(ntws, msr, u, dep)
+
+The solution of all networks `ntws`, in the order in which these depend on each
+other, given the state `dep` of the dependent sources.
+"""
+function solve_state(ntws::Vector{AbstractNetwork}, msr::Symbol, u, dep)
+    blocks = Blocks()
+    for ntw in ntws
+        sts, done = element_states(ntw, msr, u, blocks, dep), Set{Int}()
+        blocks[ntw] = Block[]
+        for (id, usr) in enumerate(ntw.usr) if !(id in done)
+            ids = get(usr, :eval_dep_ids, [id])
+            str = AbstractStructureFunction[ntw.usr[n][:str] for n in ids]
+            push!(blocks[ntw], Block(ids, ugo(str, sts, Condition(), combine_users)...))
+            union!(done, ids)
+    end end end
+    return blocks
+end
+
+"The unit shared by all given values of the networks, or the default unit."
+function common_unit(ntws::Vector{AbstractNetwork}, msr::Symbol)
+    units = Set{Any}()
+    for ntw in ntws, elm in elements(ntw)
+        if haskey(elm, :std) || (haskey(elm, :ugf) && !get_info(elm, :derived))
+            for v in own_ugf(msr, elm).val push!(units, _UF.unit(v)) end
+    end end
+    return length(units) == 1 ? only(units) : get_unit(msr)
+end
+
+"The points in time shared by all state-transition diagrams of the networks."
+function common_time(ntws::Vector{AbstractNetwork})
+    time, N = [Inf]u"yr", 1
+    for ntw in ntws, elm in elements(ntw)
+        if haskey(elm, :std)
+            t = get_prop(elm[:std], :time)
+            length(t) == 1 && continue
+            N == 1 || (length(t) == N && all(isapprox.(t, time))) || throw(ArgumentError(
+                "all state-transition diagrams need the same points in time"))
+            time, N = t, length(t)
+        end
+    end
+    for ntw in ntws, elm in elements(ntw)
+        if haskey(elm, :ugf) && !get_info(elm, :derived)
+            n = maximum(length, elm[:ugf].prb)
+            n == 1 || n == N || N == 1 || throw(ArgumentError(
+                "all time series need the same number of points in time"))
+            if n > 1 && N == 1 time, N = 1:n, n end
+        end
+    end
+    return time
+end
+
+"""
+    dependent_states(ntws, msr, u)
+
+The probability and the value of each joint state of the dependent sources in the
+networks `ntws`, or `nothing` if there are none.
+"""
+function dependent_states(ntws::Vector{AbstractNetwork}, msr::Symbol, u)
+    ugfs = [own_ugf(msr, src) for ntw in ntws for src in ntw.src if is_dependent(src)]
+    isempty(ugfs) && return nothing
+    prb  = first(ugfs).prb
+    for ugf in ugfs
+        length(ugf.prb) == length(prb) &&
+            all(all(isapprox.(p, q, atol=1e-6)) for (p, q) in zip(ugf.prb, prb)) ||
+            throw(ArgumentError("dependent sources need the same state probabilities"))
+    end
+    return prb, reduce((a, b) -> max.(a, b), plain(u, ugf.val) for ugf in ugfs)
+end
+
 """
     solve!(ntw::MultiStateSystems.AbstractNetwork)
 
-Solve a multi-state network system using the Universal Generating Operator (UGO) 
-method. This function determines the universal generating function for each user 
-in the network by analyzing the network structure and computing the power flow 
-from sources to users through components.
+Determine the universal generating function `:ugf` of each user in the network
+`ntw`, and the indices `:ind` requested for that user. All networks on which `ntw`
+depends are solved as well.
 
-The function performs the following steps:
-1. Solves each subnetwork in the system
-2. Computes reliability indices (GRA, EENS) for users when requested
-3. Handles dependent sources by combining their effects
-4. Updates user UGFs and STDs with the final results
+The output towards a user is the maximum flow from all sources to that user, given
+the state of all components and sources. The following properties are set for each
+user:
+- `:str`: the structure function,
+- `:ugf`: the universal generating function,
+- `:std`: the corresponding state-transition diagram,
+- `:EENS`, `:GRA`: the indices, if requested.
 
-# Arguments
-- `ntw::AbstractNetwork`: The network to solve
+If there are dependent sources, `:std` and `:GRA` describe the network itself: the
+output towards the user if all dependent sources are at their rated output, relative
+to the largest rated output of a dependent source.
+
+!!! note
+    A network which is an element of another one more than once is treated as
+    several identical but independent networks. Only its dependent sources are the
+    same in all of them.
 
 # Example
 ```julia-repl
+julia> std = solvedSTD(prob = [0.1, 0.9], power = [0.0u"MW", 1.0u"MW"])
 julia> ntw = Network()
-julia> add_source!(ntw, node=1, std=STD(...))
-julia> add_component!(ntw, edge=(1,2), std=STD(...))
-julia> add_user!(ntw, node=2, ind=[:EENS, :GRA])
+julia> add_source!(ntw, node = 1)
+julia> add_components!(ntw, edge = [(1,2), (1,2)], std = std)
+julia> add_user!(ntw, node = 2, ind = [:EENS, :GRA])
 julia> solve!(ntw)
+julia> ntw.usr[1][:ugf]
 ```
-
-# Note
-This function modifies the network in-place, updating user properties with 
-computed UGFs, STDs, and reliability indices.
 """
 function solve!(ntw::AbstractNetwork)
-    for nn in ntws(ntw) solve_network!(nn) end
+    ntws = subnetworks(ntw)
+    msr  = get_msr(ntw)
+    u    = common_unit(ntws, msr)
+    time = common_time(ntws)
+    for nn in ntws
+        str = Dict(node => structure_function(nn, node) for node in keys(nn.ulib))
+        for usr in nn.usr usr[:str] = str[usr[:node]] end
+    end
 
-    for usr in ntw.usr if haskey(usr,:ind)
-        for ind in usr[:ind]
-            if ind == :GRA usr[:GRA] = GRA(usr) end
-    end end end
-
-    if get_info(ntw, :dependent_sources)
-        s_ugf = ntw.props[:source_ugf]
-        s_prb, s_val = [pr[end] for pr in s_ugf.prb], s_ugf.val
-        for usr in ntw.usr
-            n_ugf = usr[:ugf]
-            n_prb, n_val = [pr[end] for pr in n_ugf.prb], n_ugf.val
-            usr[:mat] = s_prb * n_prb'
-            val, prb = reduce(kron(n_val, ustrip.(s_val)), kron(n_prb, s_prb))
-
-            msr = Expr(:kw, get_msr(ntw)[1], n_val)
-            usr[:std] = eval(:(solvedSTD(prob = $(n_prb), $msr)))
-            usr[:ugf] = UGF(get_msr(ntw)[1],val,prb)
+    deps = dependent_states(ntws, msr, u)
+    if isnothing(deps)
+        blocks = solve_state(ntws, msr, u, nothing)
+        for nn in ntws set_users!(nn, msr, u, time, blocks[nn]) end
+    else
+        prb, val = deps
+        rated, r = findmax(val)
+        sols = [solve_state(ntws, msr, u, n) for n in eachindex(prb)]
+        for nn in ntws
+            set_users!(nn, msr, u, time, [mix([sol[nn][n] for sol in sols], prb)
+                                            for n in eachindex(sols[1][nn])])
+            set_network_std!(nn, msr, u, time, sols[r][nn], rated)
     end end
 
-    for usr in ntw.usr if haskey(usr,:ind)
-        for ind in usr[:ind]
-            if ind == :EENS usr[:EENS] = EENS(usr) end
-end end end end
+    for nn in ntws
+        for elm in elements(nn) set_ugf!(elm, msr) end
+        for usr in nn.usr set_indices!(usr, !isnothing(deps)) end
+        set_info!(nn, :solved, true)
+    end
+    return ntw
+end
+
+"The states of a block over all states of the dependent sources, with probability `prb`."
+function mix(blocks::Vector{Block}, prb::AbstractVector)
+    val = reduce(vcat, block.val for block in blocks)
+    p   = reduce(vcat, [p .* q for q in block.prb] for (p, block) in zip(prb, blocks))
+    return Block(blocks[1].ids, merge_states(val, p)...)
+end
+
+function set_users!(ntw::AbstractNetwork, msr::Symbol, u, time, blocks::Vector{Block})
+    for block in blocks, (n, id) in enumerate(block.ids)
+        ugf = UGF(msr, getindex.(block.val, n) .* u, block.prb, rdc=false)
+        ntw.usr[id][:ugf] = ugf
+        ntw.usr[id][:std] = STD(ugf; time = series_time(ugf, time))
+    end
+end
+series_time(ugf::AbstractUGF, time) =
+    maximum(length, ugf.prb) == length(time) ? time : [Inf]u"yr"
+
+function set_network_std!(ntw::AbstractNetwork, msr::Symbol, u, time,
+                          blocks::Vector{Block}, rated::Real)
+    for block in blocks, (n, id) in enumerate(block.ids)
+        ugf = UGF(msr, getindex.(block.val, n) ./ rated .* u, block.prb, rdc=false)
+        ntw.usr[id][:std] = STD(ugf; time = series_time(ugf, time))
+    end
+end
+
+function set_ugf!(elm::PropDict, msr::Symbol)
+    haskey(elm, :ugf) && !get_info(elm, :derived) && return nothing
+    elm[:ugf] = haskey(elm, :ntw) ? elm[:ntw][1].usr[elm[:ntw][2]][:ugf] :
+                                    UGF(msr, own_ugf(msr, elm).val, own_ugf(msr, elm).prb)
+    set_info!(elm, :derived, true)
+    return nothing
+end

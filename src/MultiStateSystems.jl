@@ -8,22 +8,18 @@
 ################################################################################
 # Changelog:                                                                   #
 # v0.3.0 - init                                                                #
+# v0.4.0 - fewer dependencies, structure function and indices in own files     #
 ################################################################################
 
 module MultiStateSystems
 
 # import pkgs
-import Base: maximum
+import Base: maximum, minimum
 
-import DSP
 import Graphs
-import Interpolations
 import LinearAlgebra
-import Measurements
 import Multigraphs
-import OrdinaryDiffEq
 import QuadGK
-import SparseArrays
 import SpecialFunctions
 
 # using Pkgs
@@ -33,14 +29,9 @@ using AdditionalUnits
 # pkg const
 const _LA  = LinearAlgebra
 const _MG  = Multigraphs
-const _ODE = OrdinaryDiffEq
 const _UF  = Unitful
-const _MSM = Measurements
 const _SF  = SpecialFunctions
 const _QGK = QuadGK
-const _INT = Interpolations
-const _SA  = SparseArrays
-const _DSP = DSP
 
 # paths
 const BASE_DIR = dirname(@__DIR__)
@@ -51,28 +42,32 @@ include("core/info.jl")
 include("core/msr.jl")
 include("core/util.jl")
 
+include("dst/distribution.jl")
 include("dst/exponential.jl")
 include("dst/lognormal.jl")
 include("dst/normal.jl")
 include("dst/weibull.jl")
 
-include("io/dcide.jl")
-
-include("mss/ugf.jl")
-include("mss/ugo.jl")
-
-include("ntw/cmp.jl")
-include("ntw/ntw.jl")
-include("ntw/src.jl")
-include("ntw/usr.jl")
-
 include("std/state.jl")
 include("std/std.jl")
 include("std/trans.jl")
 
+include("stp/rates.jl")
 include("stp/markov_process.jl")
 include("stp/semi_markov_process.jl")
 include("stp/steady_state_process.jl")
+
+include("ntw/ntw.jl")
+include("ntw/cmp.jl")
+include("ntw/src.jl")
+include("ntw/usr.jl")
+
+include("mss/ugf.jl")
+include("mss/str.jl")
+include("mss/ugo.jl")
+include("mss/ind.jl")
+
+include("io/dcide.jl")
 
 # export
 export  BASE_DIR
@@ -88,6 +83,7 @@ export  STD, solvedSTD,
         add_transition!, add_transitions!
 export  SteadyStateProcess, MarkovProcess, SemiMarkovProcess,
         state_conv
+export  EENS, GRA, GRO
 export  solve! 
 
 end

@@ -8,203 +8,144 @@
 ################################################################################
 # Changelog:                                                                   #
 # v0.3.0 - init                                                                #
+# v0.4.0 - errors instead of a silent false, evaluation dependence             #
 ################################################################################
 
 # functions ####################################################################
 ## general
 nc(ntw::AbstractNetwork) = length(ntw.cmp)
-nc(ntw::AbstractNetwork, c_key::UIE) = length(ntw.clib[c_key])
+nc(ntw::AbstractNetwork, c_key::UIE) = length(cmp_ids(ntw, c_key))
 cmp(ntw::AbstractNetwork) = ntw.cmp
-cmp(ntw::AbstractNetwork, c_key::UIE) = ntw.cmp[ntw.clib[c_key][1]]
-cmp_id(ntw::AbstractNetwork, c_key::UIE) = ntw.clib[c_key][1]
-cmp_ix(ntw::AbstractNetwork, c_key::UIE) = 
-    get_info(cmp(ntw, c_key), :eval_dep) ?
-        first(cmp(ntw, c_key)[:eval_dep_ids]) :
-        cmp_id(ntw, c_key) ;
+cmp(ntw::AbstractNetwork, c_key::UIE) = ntw.cmp[first(cmp_ids(ntw, c_key))]
 cmp_ids(ntw::AbstractNetwork) = 1:nc(ntw)
-cmp_ids(ntw::AbstractNetwork, c_key::UIE) = ntw.clib[c_key]
-cmp_keys(ntw::AbstractNetwork) = keys(ntw.clib)
-cmp_expr(nc::Int) = :(val[$nc][idx[$nc]])
-cmp_expr(nc::Int, ni::Int) = :(val[$nc][idx[$ni]])
-add_cmp_expr!(cpath::Vector{Expr}, ntw::AbstractNetwork, c_key::UIE) =
-    haskey(ntw.clib, c_key) ? push!(cpath, cmp_expr(cmp_id(ntw, c_key),
-                                                    cmp_ix(ntw, c_key))) : ~ ;
-
-## dependence 
-init_eval_dep_cmp(ntw::AbstractNetwork, kwargs::Iterators.Pairs, Nc::Int) =
-    if haskey(kwargs, :eval_dep)
-        set_info!(ntw, :eval_dep, kwargs[:eval_dep])
-        return length(ntw.cmp) .+ (1:Nc)
-    else
-        return nothing
-    end
-""
-function init_eval_dep_cmp(ntw::AbstractNetwork, Nc::Int)
-    set_info!(ntw, :eval_dep, true)
-    return length(ntw.cmp) .+ (1:Nc)
-end
+cmp_ids(ntw::AbstractNetwork, c_key::UIE) = get(ntw.clib, c_key, Int[])
 
 ## component (directional)
+function _add_component!(ntw::AbstractNetwork, kwargs, ids)
+    haskey(kwargs, :node) ⊻ haskey(kwargs, :edge) || throw(ArgumentError(
+        "a component needs either the argument `node` or the argument `edge = (fr,to)`"))
+
+    if haskey(kwargs, :node)
+        add_vertex!(ntw, kwargs[:node])
+        return add_element!(ntw, ntw.cmp, ntw.clib, kwargs[:node], kwargs, ids)
+    end
+
+    fr, to = kwargs[:edge]
+    fr == to && throw(ArgumentError("the edge ($fr,$to) connects a node to itself"))
+    add_vertex!(ntw, min(fr, to))
+    add_vertex!(ntw, max(fr, to))
+    _MG.add_edge!(ntw.graph, fr, to)
+    edge = _MG.MultipleEdge(fr, to, _MG.mul(ntw.graph, fr, to))
+    return add_element!(ntw, ntw.cmp, ntw.clib, edge, merge(kwargs, Dict(:edge => edge)), ids)
+end
 """
     add_component!(ntw::MultiStateSystems.AbstractNetwork; kwargs...)
 
-Adds a single component to the network `ntw` and fills their corresponding
-`PropDict` with the named arguments `kwargs`.
+Add a single component to the network `ntw`, with the named arguments `kwargs` as
+its properties. A component is located either at a `node` or on an `edge`, i.e., a
+tuple (fr,to), and only transfers from the first to the second node of its edge.
+Several components at the same node are in series, several components on the same
+edge are in parallel.
+
+The behavior of a component is given by one of the following arguments. A
+component without any of these is perfect, i.e., it has an unlimited capacity:
+- `std`: a solved state-transition diagram,
+- `ugf`: a universal generating function,
+- `ntw`: a tuple with another network and the index of its user.
+
+If `eval_dep = true`, the components added in one go are in the same state at all
+times, see [`add_components!`](@ref). Any other argument is stored as is, e.g., a
+`name`.
 
 # Example
 ```julia-repl
-julia> ntwᵖʷʳ = ntw()
-julia> add_component!(ntwᵖʷʳ, edge = (1,2),
-                              name = "cable 1",
-                              std  = STD(power = [0u"MW",1500u"MW"],
-                                         prob  = [0.2,0.8]))
+julia> ntw = Network()
+julia> add_component!(ntw, edge = (1,2),
+                           name = "cable 1",
+                           std  = solvedSTD(power = [0.0u"MW", 1500.0u"MW"],
+                                            prob  = [0.2, 0.8]))
 ```
 """
-function add_component!(ntw::AbstractNetwork; kwargs...)
-    (haskey(kwargs, :node) || haskey(kwargs, :edge)) || return false
-
-    if haskey(kwargs,:node)
-        add_vertex!(ntw, kwargs[:node])
-
-        info = ComponentInfo()
-        set_eval_info!(info; kwargs...)
-
-        push!(ntw.cmp, PropDict(:info => info, kwargs...))
-
-        update_lib!(:node, ntw.cmp, ntw.clib)
-    end
-    
-    if haskey(kwargs,:edge)
-        edge = kwargs[:edge]
-        add_vertex!(ntw, maximum(edge))
-        add_edge!(ntw, edge[1], edge[2])
-        edge = _MG.MultipleEdge(edge[1], edge[2], mul_edge(ntw,edge))
-
-        info = ComponentInfo()
-        set_eval_info!(info; kwargs...)
-
-        push!(ntw.cmp, Dict(:edge => edge, :info => info, reduce(kwargs, 1, excl=[:edge])...))
-        
-        update_lib!(:edge, ntw.cmp, ntw.clib)
-    end
-
-    return true
-end
+add_component!(ntw::AbstractNetwork; kwargs...) =
+    _add_component!(ntw, PropDict(kwargs...), nothing)
 """
     add_components!(ntw::MultiStateSystems.AbstractNetwork; kwargs...)
 
-Adds multiple components to the network `ntw` and fills their corresponding
-`PropDict` with the named arguments `kwargs`. Either an uniform arguments is
-given which holds for all components or an array is given whith specific
-argument for each component.
+Add multiple components to the network `ntw`. Each of the named arguments `kwargs`
+is either an array with a specific value for each component, or a single value
+which holds for all components. See [`add_component!`](@ref) for the properties
+known to the package.
+
+The components are independent of each other, also if they share the same `std`.
+If `eval_dep = true`, the components are evaluation dependent instead: they are in
+their first state at the same time, in their second state at the same time, etc.
 
 # Example
 ```julia-repl
-julia> ntwᵖʷʳ = ntw()
-julia> add_components!(ntwᵖʷʳ, edge = [(1,2),(1,2),(2,3)],
-                               name = ["cable 1","cable 2","cable 3"],
-                               std  = [STD(power = [0u"MW",1500u"MW"],
-                                           prob  = [0.2,0.8]),
-                                       STD(power = [0u"MW",2000u"MW"],
-                                           prob  = [0.4,0.6]),
-                                       STD(power = [0u"MW",1800u"MW",4000u"MW"],
-                                           prob = [0.1,0.2,0.7])])
+julia> ntw = Network()
+julia> add_components!(ntw, edge = [(1,2), (1,2), (2,3)],
+                            name = ["cable 1", "cable 2", "cable 3"],
+                            std  = solvedSTD(power = [0.0u"MW", 1500.0u"MW"],
+                                             prob  = [0.2, 0.8]))
 ```
 """
 function add_components!(ntw::AbstractNetwork; kwargs...)
-    (test(kwargs) && (haskey(kwargs, :node) || haskey(kwargs, :edge))) || return false
-
-    if haskey(kwargs, :node)
-        node, Nn = kwargs[:node], length(kwargs[:node])
-
-        eval_dep_ids = init_eval_dep_cmp(ntw, kwargs, Nn)
-
-        for ni in 1:Nn
-            prop_dict = reduce(kwargs, ni, excl=[:node])
-            set_eval_dep!(prop_dict, ni, eval_dep_ids)
-
-            add_component!(ntw; node=node[ni], prop_dict...)
-    end end
-
-    if haskey(kwargs,:edge)
-        edge, Ne = kwargs[:edge], length(kwargs[:edge])
-
-        eval_dep_ids = init_eval_dep_cmp(ntw, kwargs, Ne)
-
-        for ni in 1:Ne
-            prop_dict = reduce(kwargs, ni, excl=[:edge])
-            set_eval_dep!(prop_dict, ni, eval_dep_ids)
-
-            add_component!(ntw; edge=edge[ni], prop_dict...) 
-    end end
+    idx = item_indices(kwargs)
+    ids = group_ids(ntw.cmp, kwargs, length(idx))
+    for id in idx _add_component!(ntw, item(kwargs, id), ids) end
     return true
 end
-
 ## component (bidirectional)
 """
     add_bidirectional_component!(ntw::MultiStateSystems.AbstractNetwork; kwargs...)
 
-Adds a single bidirectional component to the network `ntw` by creating two 
-directional components in opposite directions and fills their corresponding
-`PropDict` with the named arguments `kwargs`.
+Add a single component to the network `ntw` which transfers in both directions of
+its `edge`. This adds two components in opposite directions, which are in the same
+state at all times. See [`add_component!`](@ref) for the other arguments.
 
 # Example
 ```julia-repl
-julia> ntwᵖʷʳ = Network()
-julia> add_bidirectional_component!(ntwᵖʷʳ, edge = (1,2),
-                                            name = "bidirectional cable 1",
-                                            std  = STD(power = [0u"MW",1500u"MW"],
-                                                       prob  = [0.2,0.8]))
+julia> ntw = Network()
+julia> add_bidirectional_component!(ntw, edge = (1,2),
+                                         name = "cable 1",
+                                         std  = solvedSTD(power = [0.0u"MW", 1500.0u"MW"],
+                                                          prob  = [0.2, 0.8]))
 ```
 """
-function add_bidirectional_component!(ntw::AbstractNetwork; kwargs...)
-    haskey(kwargs, :edge) || return false
-
-    eval_dep_ids = init_eval_dep_cmp(ntw, 2)
-
-    for (ne,edge) in enumerate([kwargs[:edge], reverse(kwargs[:edge])])
-        prop_dict = reduce(kwargs, 1, excl=[:edge])
-        prop_dict[:eval_dep] = true
-        set_eval_dep!(prop_dict, ne, eval_dep_ids)
-
-        add_component!(ntw; edge=edge, prop_dict...)
+add_bidirectional_component!(ntw::AbstractNetwork; kwargs...) =
+    _add_bidirectional_component!(ntw, PropDict(kwargs...), nc(ntw) .+ [1, 2])
+function _add_bidirectional_component!(ntw::AbstractNetwork, kwargs, ids)
+    haskey(kwargs, :edge) || throw(ArgumentError(
+        "a bidirectional component needs the argument `edge = (fr,to)`"))
+    for edge in (kwargs[:edge], reverse(kwargs[:edge]))
+        _add_component!(ntw, merge(kwargs, Dict(:edge => edge, :eval_dep => true)), ids)
     end
-
     return true
 end
 """
     add_bidirectional_components!(ntw::MultiStateSystems.AbstractNetwork; kwargs...)
 
-Adds multiple bidirectional components to the network `ntw` by creating pairs of 
-directional components in opposite directions and fills their corresponding
-`PropDict` with the named arguments `kwargs`. Either uniform arguments are
-given which hold for all components or arrays are given with specific
-arguments for each component.
+Add multiple components to the network `ntw` which transfer in both directions of
+their `edge`. Each of the named arguments `kwargs` is either an array with a
+specific value for each component, or a single value which holds for all
+components. See [`add_bidirectional_component!`](@ref) and
+[`add_components!`](@ref).
 
 # Example
 ```julia-repl
-julia> ntwᵖʷʳ = Network()
-julia> add_bidirectional_components!(ntwᵖʷʳ, edge = [(1,2),(2,3)],
-                                             name = ["bidirectional cable 1","bidirectional cable 2"],
-                                             std  = [STD(power = [0u"MW",1500u"MW"],
-                                                         prob  = [0.2,0.8]),
-                                                     STD(power = [0u"MW",2000u"MW"],
-                                                         prob  = [0.4,0.6])])
+julia> ntw = Network()
+julia> add_bidirectional_components!(ntw, edge = [(1,2), (2,3)],
+                                          name = ["cable 1", "cable 2"],
+                                          std  = solvedSTD(power = [0.0u"MW", 1500.0u"MW"],
+                                                           prob  = [0.2, 0.8]))
 ```
 """
 function add_bidirectional_components!(ntw::AbstractNetwork; kwargs...)
-    (test(kwargs) && haskey(kwargs, :edge)) || return false
-
-    edge, Ne = kwargs[:edge], length(kwargs[:edge])
-
-    eval_dep_ids = init_eval_dep_cmp(ntw, kwargs, Ne)
-
-    for ne in 1:Ne
-        prop_dict = reduce(kwargs, ne, excl=[:edge])
-        set_eval_dep!(prop_dict, ne, eval_dep_ids)
-
-        add_bidirectional_component!(ntw; edge=edge[ne], prop_dict...) 
+    idx = item_indices(kwargs)
+    ids = group_ids(ntw.cmp, kwargs, 2 * length(idx))
+    for id in idx
+        _add_bidirectional_component!(ntw, item(kwargs, id),
+                                      isnothing(ids) ? nc(ntw) .+ [1, 2] : ids)
     end
-
     return true
 end

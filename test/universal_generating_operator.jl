@@ -68,7 +68,8 @@
 
     @testset "Double Bridge Network" begin
         val_sol = [0.0u"m^3/hr", 1.0u"m^3/hr", 2.0u"m^3/hr"]
-        prb_sol = [0.0102772, 0.1827198, 0.807003]
+        # enumeration of the maximum flow for all 2^7 component states
+        prb_sol = [0.0102772, 0.1840320, 0.8056908]
 
         ntwᵈᵇⁿ = include(joinpath(_MSS.BASE_DIR,"test/networks/double_bridge_network.jl"))
         solve!(ntwᵈᵇⁿ)

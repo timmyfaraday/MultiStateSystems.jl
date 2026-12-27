@@ -1,0 +1,10 @@
+quantity,script,paper
+EENS fully reliable [GWh/yr],1967.8,
+EENS due to the wind turbines [GWh/yr],7.21203,3.89
+EENS due to the cables [GWh/yr],19.7164,19.89
+GRA(95 %) wind turbines [%],99.9984,100.0
+GRA(95 %) wind turbines and cables [%],85.8462,85.8686
+start of the impact, wind turbines [%],95.0,96.4
+start of the impact, wind turbines and cables [%],75.0,74.7
+EENS several minus single failed state, wind turbines [MWh/yr],9.70886e-8,
+the same with the rounded averages [MWh/yr],0.134794,3.2

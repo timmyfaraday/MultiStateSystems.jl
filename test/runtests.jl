@@ -1,34 +1,44 @@
 ################################################################################
-#  Copyright 2020, Tom Van Acker                                               #
-################################################################################
 # MultiStateSystems.jl                                                         #
-# A Julia package to solve multi-state system models.                          #
-# See http://github.com/timmyfaraday/MultiStateSystems.jl                      #
+# A Julia package to solve multi-state system models, often found in           #
+# reliability engineering.                                                     #
+# See https://github.com/timmyfaraday/MultiStateSystems.jl                     #
+################################################################################
+# Authors: Tom Van Acker, Glenn Emmers                                         #
+################################################################################
+# Changelog:                                                                   #
+# v0.3.0 - init                                                                #
+# v0.4.0 - state-transition diagram, network and DCIDE tests                   #
 ################################################################################
 
-# load pkgs
+# using pkgs
+using AdditionalUnits
+using JSON
+using Measurements
+using MultiStateSystems
+using QuadGK
+using Random
 using Test
 using Unitful
-using Measurements
-using AdditionalUnits
-using QuadGK
-using MultiStateSystems
 
 # pkg const
 const _MSM = Measurements
 const _MSS = MultiStateSystems
 
 @testset "MultiStateSystems" begin
-    # form
+    # state-transition diagrams
+    include("distributions.jl")
+    include("state_transition_diagram.jl")
     include("steady_state_process.jl")
     include("markov_process.jl")
     include("semi_markov_process.jl")
 
-    # io
-    include("distributions.jl")
-    include("indices.jl")
+    # networks
     include("universal_generating_function.jl")
-
-    # prob
     include("universal_generating_operator.jl")
+    include("network.jl")
+    include("indices.jl")
+
+    # io
+    include("dcide.jl")
 end

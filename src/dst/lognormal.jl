@@ -8,141 +8,84 @@
 ################################################################################
 # Changelog:                                                                   #
 # v0.3.0 - init                                                                #
+# v0.4.0 - one struct, parameter checks, accurate tails, moments               #
 ################################################################################
 
-# types ########################################################################
-## abstract type
-abstract type AbstractLogNormal{X,Y,Z} <: AbstractDistribution{X,Y,Z} end
-
 # structs ######################################################################
-## struct - μ::Number, σ::Number, ω::Real
-""
-struct LogNormalNNR{X<:Number, Y<:Number, Z<:Real} <: AbstractLogNormal{X,Y,Z}
-    μ::X            # mean of the corresponding normal distribution
-    σ::Y            # shape of the corresponding normal distribution
-    ω::Z            # weight: 0.0 < ω <= 1.0
-end
-## struct - μ::Number, σ::Number, ω::Function
-""
-struct LogNormalNNF{X<:Number, Y<:Number, Z<:Function} <: AbstractLogNormal{X,Y,Z}
-    μ::X            # mean of the corresponding normal distribution
-    σ::Y            # shape of the corresponding normal distribution
-    ω::Z            # weight: 0.0 < ω(t) <= 1.0
-end
-
-# constructors #################################################################
 """
-    LogNormal()
-    LogNormal(μ::Number)
-    LogNormal(μ::Number, σ::Number)
-    LogNormal(μ::Number, σ::Number, ω::Real)
-    LogNormal(μ::Number, σ::Number, ω::Function)
+    LogNormal(μ::Number=1.0, σ::Number=1.0, ω::Union{Real,Function}=1.0)
+    𝑳(μ, σ, ω)
 
-Construct a log-normal distribution with parameters `μ` (mean of the underlying 
-normal distribution), `σ` (standard deviation of the underlying normal 
-distribution), and optional weight `ω`.
+Log-normal distribution with log-mean `μ`, log-standard deviation `σ` and weight
+`ω`:
 
-The log-normal distribution is commonly used in reliability engineering to 
-model failure times when the logarithm of the time follows a normal distribution.
+``f(φ) = ω/(φσ\\sqrt{2π}) ⋅ \\exp(-(\\ln(φ)-μ)^2/2σ^2)``
 
-# Arguments
-- `μ::Number`: Mean of the underlying normal distribution, defaults to 1.0
-- `σ::Number`: Standard deviation of the underlying normal distribution, defaults to 1.0
-- `ω::Real`: Weight parameter (0.0 < ω <= 1.0), defaults to 1.0
-- `ω::Function`: Time-dependent weight function ω(t) where 0.0 < ω(t) <= 1.0
+The unit of `μ` is the unit in which the sojourn time `φ` is expressed before
+taking its logarithm, e.g., a median repair time of ten days is written as
+`log(10.0)u"d"`. The parameter `σ` is a pure number, which may carry that same
+unit. The weight is the probability that the transition is the one taken, either
+a number in [0,1] or a function of the time at which the state is entered.
 
 # Example
 ```julia-repl
-julia> dst₁ = LogNormal()                           # μ=1.0, σ=1.0, ω=1.0
-julia> dst₂ = LogNormal(2.0u"hr")                   # μ=2hr, σ=1hr, ω=1.0
-julia> dst₃ = LogNormal(2.0u"hr", 0.5u"hr")         # μ=2hr, σ=0.5hr, ω=1.0
-julia> dst₄ = LogNormal(2.0u"hr", 0.5u"hr", 0.9)    # μ=2hr, σ=0.5hr, ω=0.9
+julia> LogNormal(log(10.0)u"d", 0.3)             # median of 10 d, ω = 1.0
+julia> LogNormal(log(10.0)u"d", 0.3u"d")         # the same distribution
+julia> LogNormal(log(10.0)u"d", 0.3, 0.8)        # median of 10 d, ω = 0.8
 ```
 """
-LogNormal() = LogNormalNNR(1.0, 1.0, 1.0)
-LogNormal(μ::X) where {X<:Number} = LogNormalNNR(μ, 1.0unit(μ), 1.0)
-LogNormal(μ::X, σ::Y) where {X<:Number, Y<:Number} = 
-    LogNormalNNR(μ, uconvert(unit(μ),σ), 1.0)
-LogNormal(μ::X, σ::Y, ω::Z) where {X<:Number, Y<:Number, Z<:Real} = 
-    LogNormalNNR(μ, uconvert(unit(μ),σ), ω)
-LogNormal(μ::X, σ::Y, ω::Z) where {X<:Number, Y<:Number, Z<:Function}= 
-    LogNormalNNF(μ, uconvert(unit(μ),σ), ω)
+struct LogNormal{X<:Number, Y<:Number, W<:Union{Real,Function}} <: AbstractDistribution
+    μ::X            # log-mean, its unit is the unit of the sojourn time
+    σ::Y            # log-standard deviation
+    ω::W            # weight
 
-# shortened constructors #######################################################
-"""
-    𝑳()
-    𝑳(μ::Number)
-    𝑳(μ::Number, σ::Number)
-    𝑳(μ::Number, σ::Number, ω::Real)
-    𝑳(μ::Number, σ::Number, ω::Function)
+    function LogNormal(μ::Number=1.0, σ::Number=1.0, ω::Union{Real,Function}=1.0)
+        s = σ isa Real ? σ * _UF.unit(μ) : _UF.uconvert(_UF.unit(μ), σ)
+        return new{typeof(μ),typeof(s),typeof(ω)}(
+            μ, check_positive("log-standard deviation σ", s), check_weight(ω))
+    end
+end
 
-Shortened constructors for log-normal distributions. Equivalent to the 
-`LogNormal()` constructors but with Unicode notation for convenience.
-
-# Example
-```julia-repl
-julia> dst₁ = 𝑳()                            # Same as LogNormal()
-julia> dst₂ = 𝑳(2.0u"hr")                    # Same as LogNormal(2.0u"hr")
-julia> dst₃ = 𝑳(2.0u"hr", 0.5u"hr")          # Same as LogNormal(2.0u"hr", 0.5u"hr")
-```
-"""
-𝑳() = LogNormal()
-𝑳(μ::Number) = LogNormal(μ)
-𝑳(μ::Number, σ::Number) = LogNormal(μ, σ)
-𝑳(μ::Number, σ::Number, ω::Real) = LogNormal(μ, σ, ω)
-𝑳(μ::Number, σ::Number, ω::Function) = LogNormal(μ, σ, ω)
+"Shorthand for [`LogNormal`](@ref)."
+const 𝑳 = LogNormal
 
 # functions ####################################################################
 ## general
-mean(dst::AbstractLogNormal)   = dst.μ
-std(dst::AbstractLogNormal)    = dst.σ
-weight(dst::AbstractLogNormal) = dst.ω
-params(dst::AbstractLogNormal) = (dst.μ, dst.σ, dst.ω)
+logparams(dst::LogNormal) = (_UF.ustrip(dst.μ), _UF.ustrip(dst.σ))
 
-minimum(dst::AbstractLogNormal) = zero(dst.μ)
-maximum(dst::AbstractLogNormal) = (Inf)unit(dst.μ)
-support(dst::AbstractLogNormal) = (minimum(dst), maximum(dst))
+params(dst::LogNormal)  = (dst.μ, dst.σ, dst.ω)
+median(dst::LogNormal)  = exp(_UF.ustrip(dst.μ)) * _UF.unit(dst.μ)
+function mean(dst::LogNormal)
+    μ, σ = logparams(dst)
+    return exp(μ + σ^2 / 2) * _UF.unit(dst.μ)
+end
+std(dst::LogNormal)     = mean(dst) * sqrt(expm1(_UF.ustrip(dst.σ)^2))
+minimum(dst::LogNormal) = zero(dst.μ)
+maximum(dst::LogNormal) = Inf * _UF.unit(dst.μ)
 
 ## quantile
-quantile(dst::AbstractLogNormal, p::Real)  = 
-    exp(dst.μ + sqrt(2) * dst.σ * _SF.erfinv(2.0 * p - 1.0))
-cquantile(dst::AbstractLogNormal, p::Real) = 
-    exp(dst.μ + sqrt(2) * dst.σ * _SF.erfinv(2.0 * (1.0 - p) - 1.0))
-sojourn(dst::AbstractLogNormal,dφ::Number,tol::Real) = 
-    zero(dst.μ):uconvert(dst.μ,dφ):cquantile(dst,tol) 
+function cquantile(dst::LogNormal, p::Real)
+    μ, σ = logparams(dst)
+    return exp(μ + √2 * σ * _SF.erfcinv(2 * p)) * _UF.unit(dst.μ)
+end
+function quantile(dst::LogNormal, p::Real)
+    μ, σ = logparams(dst)
+    return exp(μ - √2 * σ * _SF.erfcinv(2 * p)) * _UF.unit(dst.μ)
+end
 
 ## density
-""
-function pdf(dst::AbstractLogNormal, φ::Number, t::Number=zero(φ))
-    μ, σ, ω = params(dst)
-    dimension(μ)==dimension(σ)==dimension(φ)==dimension(t) || return false
-    if φ >= zero(μ)
-        x = ustrip(unit(μ), σ)
-        y = uconvert(unit(μ), φ)
-        z = uconvert(unit(μ/μ),(log(y) - μ)^2 / (2 * σ^2))
-        eval_param(ω,t) / (sqrt(2 * pi) * x * y) * exp(-z)
-    else
-        zero(1/φ)
-end end
-""
-function cdf(dst::AbstractLogNormal, φ::Number, t::Number=zero(φ))
-    μ, σ, ω = params(dst)
-    dimension(μ)==dimension(σ)==dimension(φ)==dimension(t) || return false
-    if φ >= zero(μ)
-        x = uconvert(unit(μ), φ)
-        y = uconvert(unit(μ/μ),(log(x) - μ) / (sqrt(2) * σ))
-        eval_param(ω,t) / 2 * _SF.erfc(-y)
-    else
-        zero(Number)
-end end
-""
-function ccdf(dst::AbstractLogNormal, φ::Number, t::Number=zero(φ))
-    μ, σ, ω = params(dst)
-    dimension(μ)==dimension(σ)==dimension(φ)==dimension(t) || return false
-    if φ >= zero(μ)
-        x = uconvert(unit(μ), φ)
-        y = uconvert(unit(μ/μ),(log(x) - μ) / (sqrt(2) * σ))
-        eval_param(ω,t) * (1 - _SF.erfc(-y) / 2)
-    else
-        eval_param(ω,t)
-end end
+function density(dst::LogNormal, φ::Number)
+    φ <= zero(φ) && return 0.0 / _UF.unit(dst.μ)
+    μ, σ = logparams(dst)
+    return exp(-((log(_UF.ustrip(φ)) - μ) / σ)^2 / 2) / (φ * σ * √(2π))
+end
+function lower(dst::LogNormal, φ::Number)
+    φ <= zero(φ) && return 0.0
+    μ, σ = logparams(dst)
+    return _SF.erfc(-(log(_UF.ustrip(φ)) - μ) / σ / √2) / 2
+end
+function upper(dst::LogNormal, φ::Number)
+    φ <= zero(φ) && return 1.0
+    μ, σ = logparams(dst)
+    return _SF.erfc((log(_UF.ustrip(φ)) - μ) / σ / √2) / 2
+end
